@@ -145,6 +145,9 @@ def init():
         c.executescript('''
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,title TEXT,rev INTEGER,data TEXT);
+        CREATE TABLE IF NOT EXISTS project_trash(p TEXT PRIMARY KEY, at REAL NOT NULL);
+        CREATE VIEW IF NOT EXISTS active_projects AS
+            SELECT * FROM projects WHERE id NOT IN (SELECT p FROM project_trash);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,p TEXT,rev INTEGER,at REAL,note TEXT,snapshot BLOB,UNIQUE(p,rev));
         CREATE TABLE IF NOT EXISTS voices(id TEXT PRIMARY KEY,name TEXT,path TEXT,script TEXT,hash TEXT,at REAL,meta TEXT);
         CREATE TABLE IF NOT EXISTS takes(id INTEGER PRIMARY KEY,p TEXT,ch INTEGER,clip TEXT,key TEXT,path TEXT,hash TEXT,meta TEXT,accepted INTEGER,at REAL,origin TEXT,UNIQUE(p,key,path,hash));
@@ -190,14 +193,20 @@ def speaker_colors(names):
             used.add(color)
     return {key:known[key] for key in names}
 
+def require_active(conn, pid):
+    if conn.execute('select 1 from project_trash where p=?', (pid,)).fetchone():
+        raise ValueError('Restore this project from Settings → Trash first.')
+
+
 def load(pid):
-    r = one('select * from projects where id=?', pid)
+    r = one('select * from active_projects where id=?', pid)
     return dict(json.loads(r['data']), id=pid, rev=r['rev'])
 
 def save(b, note, job=-1):
     data = dumps({k: v for k, v in b.items() if k not in ('id', 'rev')})
     with db(True) as c:
         p = b['id']
+        require_active(c, p)
         prev = c.execute('select * from projects where id=?', (p,)).fetchone()
         if prev and prev['rev'] != b['rev']:
             raise ValueError('Refresh this book before editing.')
@@ -488,6 +497,7 @@ def approval(b, n, take, how='listener'):
     if not x or t['key'] != speechkey(b, n, x, vhash(b)) or (not valid(t)):
         raise ValueError('Only intact takes with the current text, voice and settings can be approved.')
     with db(True) as c:
+        require_active(c, b['id'])
         if c.execute("select 1 from jobs where p=? and state in ('running','queued','stopping','pausing')", (b['id'],)).fetchone():
             raise ValueError('Wait for the active job before approving.')
         if c.execute('select rev from projects where id=?', (b['id'],)).fetchone()[0] != b['rev']:

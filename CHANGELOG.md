@@ -6,14 +6,15 @@
 
 - Open Audiobook Studio from Start on Windows 11 x64. The installer bundles Python and the audio tools.
 - Import a manuscript, select chapters, monitor jobs, and open the production editor from the new workspace.
+- Set the workspace theme and default Qwen batch size in **Settings**. Restore removed projects from **Settings → Trash**.
 - Resume interrupted jobs, review missing takes, and export long books with automatic RF64 support for large WAV files.
-- Install the optional CUDA runtime and local Qwen and Whisper models from **System**.
+- Install the optional CUDA runtime and local Qwen and Whisper models from **Settings → System & GPU**.
 
 ### Install
 
 Download `Audiobook-Studio-2.0.0-windows-x64.exe` from the release assets. Run it under your Windows account, then open **Audiobook Studio** from Start. The default library is `%USERPROFILE%\audiobook-project`.
 
-Editing and mastering work on the CPU. For voice generation, use a compatible NVIDIA GPU and open **System** to install the runtime and models. The first download requires several gigabytes.
+Editing and mastering work on the CPU. For voice generation, use a compatible NVIDIA GPU and open **Settings → System & GPU** to install the runtime and models. The first download requires several gigabytes.
 
 ### Upgrade
 

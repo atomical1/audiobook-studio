@@ -9,12 +9,42 @@
   --tint: #163831;
   --accent: #a4bdfe;
   --raised: #202b39;
-  color: #f0f4fa;
+  --ink: #f0f4fa;
+  --subtle: #c3cfe0;
+  color: var(--ink);
   background: var(--bg);
   font: 14px/1.5 Inter, system-ui, sans-serif;
   letter-spacing: -.16px;
   font-variant-numeric: tabular-nums;
 }
+
+:root.light {
+  color-scheme: light;
+  --bg: #f4f7fa;
+  --side: #ffffff;
+  --panel: #ffffff;
+  --line: #d6dfe7;
+  --muted: #52647b;
+  --green: #08745f;
+  --tint: #e0f5ef;
+  --accent: #3358a5;
+  --raised: #edf2f7;
+  --ink: #162234;
+  --subtle: #35465d;
+}
+.light .amber { color: #905600 }
+.light .danger { color: #b82547 }
+.light .notice { background: #e4efff; color: #294d86 }
+.light .notice.error { background: #ffebef; color: #9b1837 }
+.light .hero { color: white }
+.light .hero .green { color: #6de5c6 }
+.light .hero .btn { color: white }
+.light .badge { color: #d9e5ff }
+.light .badge.complete { color: var(--green) }
+.light button.primary { color: white }
+.light .controls { box-shadow: 0 8px 26px #31476620; border-color: var(--line) }
+.light .chapter.selected { background: #f1fbf8 }
+.light progress::-webkit-progress-bar { background: #dae4eb }
 
 * { box-sizing: border-box }
 body, h1, h2, h3, p, pre, input { margin: 0 }
@@ -35,11 +65,11 @@ small { font-size: 13px }
 a { color: inherit; text-decoration: none }
 a:hover, .textlink { color: var(--green) }
 .textlink:hover { text-decoration: underline }
-code { color: #d4ddeb; font-size: 13px }
+code { color: var(--subtle); font-size: 13px }
 pre { background: var(--bg); max-height: 300px; overflow: auto; padding: 16px; border-radius: 8px; white-space: pre-wrap; font-size: 13px }
 svg { width: 18px; height: 18px; flex-shrink: 0; stroke-width: 1.8 }
 input, button, textarea, select, .btn {
-  color: inherit; font: inherit; border-radius: 8px; border: 1px solid #334154;
+  color: inherit; font: inherit; border-radius: 8px; border: 1px solid var(--line);
   background: var(--bg); min-height: 38px; padding: 8px 12px;
 }
 input, textarea, select { max-width: 100%; min-width: 0 }
@@ -81,7 +111,7 @@ aside {
 }
 .brand-icon svg { width: 23px; height: 23px; stroke-width: 2.2 }
 aside nav { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr) }
-aside nav a { display: flex; gap: 12px; align-items: center; border-radius: 8px; color: #c3cfe0; padding: 10px 12px }
+aside nav a { display: flex; gap: 12px; align-items: center; border-radius: 8px; color: var(--subtle); padding: 10px 12px }
 aside nav a:hover { background: var(--raised) }
 aside nav a[aria-current=page] { background: var(--tint); color: var(--green); font-weight: 700 }
 .count { margin-left: auto; padding: 0 7px; font-size: 12px; border-radius: 6px; background: var(--green); color: var(--bg) }
@@ -96,7 +126,7 @@ aside nav a[aria-current=page] { background: var(--tint); color: var(--green); f
   border-radius: 12px; padding: 15px; font-size: 12px; color: var(--muted);
 }
 .device:hover { border-color: var(--green) }
-.device strong { color: #e5eaf2; font-size: 13px }
+.device strong { color: var(--subtle); font-size: 13px }
 .device svg { color: var(--green) }
 .device small { font-size: 12px }
 .topbar { padding: 0 clamp(20px, 4vw, 60px); border-bottom: 1px solid var(--line); font-size: 13px }
@@ -119,10 +149,20 @@ aside nav a[aria-current=page] { background: var(--tint); color: var(--green); f
 .hero .row { margin-top: 8px }
 .hero .btn { background: #1b2b39; border-color: #465564 }
 .books { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr)) }
-.book { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 18px }
-.book:hover { border-color: #4b7b76; background: #192431 }
+.book { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 0 10px 0 0 }
+.book > a { gap: 16px; padding: 18px 8px 18px 18px; height: 100% }
+.book:hover { border-color: var(--green) }
+.book .trash { color: var(--muted) }
+.book .trash:enabled:hover { background: #ff70871a; color: #ee5971; border-color: transparent }
 .book h3 { margin-bottom: 6px }
-.book > svg { color: var(--muted) }
+.settings-nav { border-bottom: 1px solid var(--line); gap: 20px }
+.settings-nav a { display: flex; gap: 8px; align-items: center; padding: 8px 2px 12px; color: var(--muted); border-bottom: 2px solid transparent }
+.settings-nav a:hover, .settings-nav a[aria-current] { color: var(--green) }
+.settings-nav a[aria-current] { border-color: currentColor; font-weight: 600 }
+.setting { border-top: 1px solid var(--line); padding-top: 18px }
+.setting > div:first-child { flex: 1 1 260px }
+.setting p { margin-top: 5px }
+.setting select { min-width: 140px }
 .spine, .cover {
   border-radius: 4px 8px 8px 4px; display: grid; place-items: center; color: #91e8d7;
   background: linear-gradient(135deg, #356863, #183936); box-shadow: inset 4px 0 #0003;
@@ -147,7 +187,7 @@ form label:not([hidden]) { display: grid; gap: 7px }
 .tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px }
 .tools a {
   display: grid; justify-items: center; padding: 13px 6px; border-radius: 10px; font-size: 13px;
-  background: var(--panel); border: 1px solid var(--line); gap: 9px; color: #dbe5f2;
+  background: var(--panel); border: 1px solid var(--line); gap: 9px; color: var(--subtle);
 }
 .tools svg { color: var(--accent); width: 22px; height: 22px }
 .tools a:hover { background: var(--raised); border-color: var(--accent) }
@@ -161,7 +201,7 @@ form label:not([hidden]) { display: grid; gap: 7px }
 }
 .chapter:last-child { border-bottom: none }
 .chapter.selected { background: #63ffc005 }
-.chapter label { display: flex; cursor: pointer; gap: 15px; align-items: center; color: #f0f4fa; font-size: 14px }
+.chapter label { display: flex; cursor: pointer; gap: 15px; align-items: center; color: var(--ink); font-size: 14px }
 .chapter small, .chapter .amber { display: block }
 .chapter .row { color: var(--accent); gap: 3px }
 .chapter a:hover { text-decoration: underline }

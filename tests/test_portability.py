@@ -202,18 +202,44 @@ class PortabilityTests(unittest.TestCase):
     def test_editor_preferences_survive_restart_without_invalidating_jobs(self):
         book = s.create(plan())
         other = s.create(plan())
-        self.assertEqual(app.preferences(), {'theme': '', 'mixes': {}})
+        self.assertEqual(app.preferences(), {'theme': '', 'batch': 8, 'mixes': {}})
         mix = {'format': 'wav', 'speech': -19.5, 'dry': True}
         app.save_preferences(app.Preferences(book=book['id'], mix=mix, theme='dark'))
         app.save_preferences(app.Preferences(book=other['id'], mix={'gap': 2}))
-        app.save_preferences(app.Preferences(theme='light'))
+        app.save_preferences(app.Preferences(theme='light', batch=0))
         with self.assertRaises(ValueError):
             app.save_preferences(app.Preferences(book='unknown', mix=mix, theme='dark'))
         s.init()
         self.assertEqual(app.preferences(), {
-            'theme': 'light', 'mixes': {book['id']: mix, other['id']: {'gap': 2}},
+            'theme': 'light', 'batch': 0, 'mixes': {book['id']: mix, other['id']: {'gap': 2}},
         })
         self.assertEqual(s.load(book['id'])['rev'], book['rev'])
+
+    def test_trash_preserves_project_and_blocks_stale_writes(self):
+        b, _ = imported()
+        approve_all(b)
+        original = s.status(b)
+        job = app.enqueue('existing', app.Job(kind='assemble', chapters=[2]))['id']
+        with self.assertRaisesRegex(ValueError, 'active jobs'):
+            app.trash_project('existing')
+        app.control(job, 'pause')
+        app.trash_project('existing')
+        s.init()
+        self.assertFalse(app.library()['books'])
+        self.assertFalse(app.library()['existing'])
+        self.assertEqual(app.library()['trash'][0]['id'], 'existing')
+        self.assertFalse(app.jobs())
+        with self.assertRaises(ValueError):
+            app.enqueue('existing', app.Job(kind='assemble', chapters=[2]))
+        with self.assertRaisesRegex(ValueError, 'Trash'):
+            app.control(job, 'resume')
+        with self.assertRaisesRegex(ValueError, 'Trash'):
+            s.save(b, 'stale edit')
+        app.restore_project('existing')
+        self.assertEqual(s.load('existing'), b)
+        self.assertEqual(s.status(b), original)
+        self.assertFalse(app.library()['trash'])
+        self.assertEqual(app.control(job, 'resume')['state'], 'queued')
 
     def test_upgrade_preserves_old_job_and_allows_resume(self):
         b = s.create(plan())
