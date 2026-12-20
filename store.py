@@ -315,10 +315,15 @@ def create(plan, title='', legacy=False, inferred=False):
     save(b, 'Created')
     return b
 
-def asset(pid, kind, path, name=None, **meta):
+def asset(pid, kind, path, name=None, *, conn=None, **meta):
     path = safe(path)
     aid = digest([pid, kind, rel(path)])[:24]
-    execute('insert or replace into assets values(?,?,?,?,?,?,?)', aid, pid, kind, rel(path), name or path.name, stamp(), dumps(meta))
+    sql = 'insert or replace into assets values(?,?,?,?,?,?,?)'
+    values = (aid, pid, kind, rel(path), name or path.name, stamp(), dumps(meta))
+    if conn is None:
+        execute(sql, *values)
+    else:
+        conn.execute(sql, values)
     return aid
 
 def assets(pid, kind=None):
@@ -472,7 +477,8 @@ def status(b, n=None, vh=None):
                            and valid(t)), None)
             gap, why = transition(b, ch, xs, i)
             flag = b['flags'].get(ch + '/' + x['id'], '')
-            rows.append(dict(x, ms=gap, why=why, replacement_failed=bool(winner and any((not t['accepted'] and t['id'] > winner['id'] and (t['origin'] == 'studio') and (t['at'] > max(winner['at'], winner['decision'] or 0)) for t in ts))), take=winner and winner['id'], heard=json.loads(winner['meta']).get('heard', '') if winner else '', status='verified' if winner else 'review' if ts else 'missing', flag=flag, inferred=b['inferred'] and ch + '/' + x['id'] not in b['reviewed'], path=winner and winner['path'], hash=winner and winner['hash']))
+            meta = json.loads(winner['meta']) if winner else {}
+            rows.append(dict(x, ms=gap, why=why, take_job=meta.get('job'), replacement_failed=bool(winner and any((not t['accepted'] and t['id'] > winner['id'] and (t['origin'] == 'studio') and (t['at'] > max(winner['at'], winner['decision'] or 0)) for t in ts))), take=winner and winner['id'], heard=meta.get('heard', ''), status='verified' if winner else 'review' if ts else 'missing', flag=flag, inferred=b['inferred'] and ch + '/' + x['id'] not in b['reviewed'], path=winner and winner['path'], hash=winner and winner['hash']))
         result[ch] = rows
     return result
 

@@ -1,18 +1,99 @@
 """Regression checks shared by Windows and Linux. All projects are disposable."""
 import os
+import sqlite3
 import sys
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from tests.test_studio import app, approve_all, call, imported, mix, plan, s, setup, tone, worker
+from tests.test_studio import Fake, app, approve_all, call, imported, mix, plan, s, setup, tone, worker
 from engine.studio_platform import lock_exclusive, physical_memory
 
 
 class PortabilityTests(unittest.TestCase):
     def setUp(self):
         setup()
+
+    def test_queue_recovers_from_lock_without_replaying_worker(self):
+        stop = threading.Event()
+        attempts = []
+        def operation():
+            attempts.append(app.queue_problem)
+            if len(attempts) == 1:
+                raise sqlite3.OperationalError('database is locked')
+            return 123
+        with self.assertLogs(level='ERROR'):
+            self.assertEqual(app.queue_db(stop, operation), 123)
+        self.assertTrue(attempts[1])
+        self.assertFalse(app.queue_problem)
+
+    def test_resume_only_retries_failed_clips_and_protects_explicit_decisions(self):
+        b, _ = imported()
+        approve_all(b)
+        ids = ['001-01', '002-01']
+        original = s.status(b, 2)['2'][0]['take']
+        engine = Fake()
+        def hear(path):
+            if str(path).endswith('reference.wav'):
+                return 'The fog lifted.'
+            if '001-01' in str(path):
+                return 'Beyond the shore, the light returned.'
+            return 'The wind is blue.' if fail else 'Look!'
+        with patch.object(worker, 'engine_for', return_value=engine), patch.object(
+                s.book, 'recognizer', return_value=hear):
+            for choose_old in (False, True):
+                fail = True
+                job = call(kind='render', chapters=[2], ids=ids)
+                self.assertEqual(job['state'], 'review')
+                rows = s.status(b, 2)['2']
+                with self.assertRaisesRegex(ValueError, 'failed replacements'):
+                    mix.checkrows(rows)
+                if choose_old:
+                    s.approval(b, 2, original)
+                expected = original if choose_old else rows[0]['take']
+                engine.calls.clear()
+                fail = False
+                app.control(job['id'], 'resume')
+                worker.main(*app.claim())
+                self.assertEqual(engine.calls, [['002-01']])
+                self.assertEqual(s.status(b, 2)['2'][0]['take'], expected)
+                self.assertEqual(app.jobs()[0]['state'], 'complete')
+                self.assertEqual(app.jobs()[0]['stats']['failed'], 0)
+                mix.checkrows(s.status(b, 2)['2'])
+
+    def test_pause_after_last_rejection_recomputes_unresolved_count(self):
+        imported()
+        i = app.enqueue('existing', app.Job(kind='render', chapters=[2]))['id']
+        engine = Fake()
+        def hear(path):
+            if str(path).endswith('reference.wav'):
+                return 'The fog lifted.'
+            if len(engine.calls) == 3:
+                app.control(i, 'pause')
+            return 'The wind is blue.' if len(engine.calls) <= 3 else 'Look!'
+        with patch.object(worker, 'engine_for', return_value=engine), patch.object(
+                s.book, 'recognizer', return_value=hear):
+            worker.main(*app.claim())
+            self.assertEqual(app.jobs()[0]['state'], 'paused')
+            app.control(i, 'resume')
+            worker.main(*app.claim())
+        self.assertEqual(app.jobs()[0]['state'], 'complete')
+        self.assertEqual(app.jobs()[0]['stats']['failed'], 0)
+
+    def test_cancel_during_final_verification_does_not_publish(self):
+        b, _ = imported()
+        approve_all(b)
+        i = app.enqueue('existing', app.Job(kind='master', chapters=[2]))['id']
+        verify = mix.mastering.verify
+        def cancel(*args):
+            verify(*args)
+            app.control(i, 'cancel')
+        with patch.object(mix.mastering, 'verify', side_effect=cancel):
+            worker.main(*app.claim())
+        self.assertEqual(app.jobs()[0]['state'], 'cancelled')
+        self.assertFalse(s.assets('existing', 'master'))
+        self.assertFalse(list(s.ROOT.rglob('Audiobook.m4b')))
 
     def test_library_lock_is_exclusive_until_closed(self):
         path = s.HOME / 'server.lock'

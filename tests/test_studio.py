@@ -31,7 +31,7 @@ class Fake:
         return ('ok', dict(rows=rows, qwen_seconds=0.15, peak_reserved_gib=1))
 
 def setup():
-    assert s.ROOT == Path(ROOT.name)
+    assert s.ROOT.samefile(ROOT.name)
     for x in s.ROOT.iterdir():
         if x.is_dir():
             shutil.rmtree(x)

@@ -101,7 +101,7 @@ function telemetry(){
  if(!$('#device'))return
  $('#device').innerHTML=`<div class="row"><span class="dot teal"></span><b>Local studio</b></div>${sys?`<small>${esc(sys.gpu?sys.gpu.name.replace('NVIDIA GeForce ','')+' • '+sys.gpu.usage+'%':'GPU data unavailable')}</small>${sys.gpu?bar(sys.gpu.used*100/sys.gpu.total)+`<small>${(sys.gpu.used/1024).toFixed(1)} / ${Math.round(sys.gpu.total/1024)} GB VRAM</small>`:''}<small>${size(sys.free)} free on disk</small>`:''}`
  const q=jobs.filter(live)
- $('#queue').innerHTML=b?btn('nav:generate',q.length?`${q.length} active / queued`:'Job queue','ListMusic','ghost small'):''
+ $('#queue').innerHTML=sys?.queue_error?badge(sys.queue_error,'warn'):b?btn('nav:generate',q.length?`${q.length} active / queued`:'Job queue','ListMusic','ghost small'):''
 }
 async function openBook(id,to='overview',chapter=null){
  if(!discardClip())return

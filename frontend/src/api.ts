@@ -11,6 +11,7 @@ export type SystemInfo = {
   cpu: number | null
   free: number
   ram: number | null
+  queue_error?: string
   gpu: { name: string; usage: number; used: number; total: number } | null
   tools: Record<string, boolean>
   modules: Record<string, boolean>

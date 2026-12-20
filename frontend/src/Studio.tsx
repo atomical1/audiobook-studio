@@ -70,6 +70,7 @@ export function Studio() {
         </a>
       </header>
       <div className="content">
+        {info?.queue_error && <p className="notice error" role="alert">{info.queue_error}</p>}
         {(jobs.error || library.error) && <div className="between wrap">
           <ErrorNotice error={jobs.error || library.error} />
           <button onClick={() => { jobs.refetch(); library.refetch() }}>Retry</button>
