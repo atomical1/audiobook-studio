@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import threading
@@ -31,10 +32,23 @@ def configure():
 
 
 def model_ready(folder):
-    files = ['model.safetensors', 'config.json', 'tokenizer_config.json', 'preprocessor_config.json']
+    files = ['model.safetensors', 'config.json', 'generation_config.json',
+             'tokenizer_config.json', 'preprocessor_config.json']
     if folder.name.startswith('Qwen'):
-        files += ['speech_tokenizer/model.safetensors', 'speech_tokenizer/config.json']
-    return all((folder / f).is_file() for f in files)
+        files += ['speech_tokenizer/model.safetensors', 'speech_tokenizer/config.json',
+                  'speech_tokenizer/preprocessor_config.json']
+    if (folder / 'tokenizer.json').is_file():
+        files.append('tokenizer.json')
+    else:
+        files += ['vocab.json', 'merges.txt']
+    try:
+        for name in files:
+            info = (folder / name).stat()
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return False
+    except OSError:
+        return False
+    return True
 
 
 def running():
@@ -43,6 +57,9 @@ def running():
 
 def status():
     phase, message = state
+    if phase == 'idle' and (PACKAGES / '.cuda-pending').is_file():
+        phase = 'failed'
+        message = 'CUDA validation did not finish successfully. Check your NVIDIA driver and retry.'
     return dict(available=os.name == 'nt' and UV.is_file(),
                 state=phase, message=message, models=str(MODELS),
                 runtime=(PACKAGES / '.complete').is_file(),
@@ -68,10 +85,14 @@ def install_runtime():
              '--reinstall', '-r', LOCK])
         run([sys.executable, '-c', 'import torch, torchaudio, qwen_tts, transformers'], staging)
         (staging / '.complete').touch()
+        (staging / '.cuda-pending').touch()
         staging.rename(PACKAGES)
+    else:
+        (PACKAGES / '.cuda-pending').touch()
     state = ('running', 'Checking CUDA on this computer…')
     run([sys.executable, '-c',
          "import torch; torch.ones(1, device='cuda:0').add_(1); torch.cuda.synchronize()"], PACKAGES)
+    (PACKAGES / '.cuda-pending').unlink()
 
 
 def install_model(repo):
@@ -98,7 +119,7 @@ def install(models):
     global state
     try:
         DATA.mkdir(parents=True, exist_ok=True)
-        from studio_platform import lock_exclusive
+        from engine.studio_platform import lock_exclusive
         with (DATA / 'setup.lock').open('a') as lock:
             lock_exclusive(lock)
             install_runtime()

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from tests.test_studio import app, approve_all, call, imported, mix, plan, s, setup, tone, worker
-from studio_platform import lock_exclusive, physical_memory
+from engine.studio_platform import lock_exclusive, physical_memory
 
 
 class PortabilityTests(unittest.TestCase):
@@ -112,10 +112,27 @@ class PortabilityTests(unittest.TestCase):
         stereo = s.safe(s.assets('existing', 'master')[0]['path'])
         self.assertEqual(stereo.read_bytes()[:4], b'RIFF')
         speech = s.book.read_pcm(s.safe(s.assets('existing', 'dry')[0]['path']))
-        call(kind='preview', chapters=[2], start=0.25, length=2, dry=True)
-        preview = s.book.read_pcm(s.safe(s.assets('existing', 'dry')[0]['path']))
+        job = call(kind='preview', chapters=[2], start=0.25, length=2, dry=True)
+        asset, = [a for a in s.assets('existing', 'dry') if a['meta']['job'] == job['id']]
+        preview = s.book.read_pcm(s.safe(asset['path']))
         start = s.RATE // 4
         self.assertEqual(preview, speech[start * 2:(start + 2 * s.RATE) * 2])
+
+    def test_editor_preferences_survive_restart_without_invalidating_jobs(self):
+        book = s.create(plan())
+        other = s.create(plan())
+        self.assertEqual(app.preferences(), {'theme': '', 'mixes': {}})
+        mix = {'format': 'wav', 'speech': -19.5, 'dry': True}
+        app.save_preferences(app.Preferences(book=book['id'], mix=mix, theme='dark'))
+        app.save_preferences(app.Preferences(book=other['id'], mix={'gap': 2}))
+        app.save_preferences(app.Preferences(theme='light'))
+        with self.assertRaises(ValueError):
+            app.save_preferences(app.Preferences(book='unknown', mix=mix, theme='dark'))
+        s.init()
+        self.assertEqual(app.preferences(), {
+            'theme': 'light', 'mixes': {book['id']: mix, other['id']: {'gap': 2}},
+        })
+        self.assertEqual(s.load(book['id'])['rev'], book['rev'])
 
     def test_upgrade_preserves_old_job_and_allows_resume(self):
         b = s.create(plan())

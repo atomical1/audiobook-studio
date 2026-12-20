@@ -24,7 +24,7 @@ Rebuild the frontend after changes. Debug builds accept the absolute interpreter
 
 ## Installer
 
-Follow the repository's Windows staging instructions before packaging. The staging step (`python windows/stage.py` from the repository root) populates these ignored folders.
+After building the frontend, run `py -3.12 windows/stage.py` from the repository root. It downloads the pinned media archives, checks their digests and stages the service and runtime in these ignored folders.
 
 | Build input | Installed beside the executable |
 | --- | --- |
@@ -35,11 +35,18 @@ Follow the repository's Windows staging instructions before packaging. The stagi
 From `desktop/`, use the Tauri 2 CLI to build the per-user NSIS installer.
 
 ```powershell
-cargo install tauri-cli --version "^2" --locked
-cargo tauri build --bundles nsis
+npx --yes @tauri-apps/cli@2.13.1 build --ci
 ```
 
 The installer goes under `desktop/target/release/bundle/nsis/` unless a different Cargo target directory is configured. Model downloads and CUDA packages are managed separately from the installer.
+
+## Validation and releases
+
+Pull requests and pushes to `main` run the [Windows workflow](../.github/workflows/windows.yml). It builds the React workspace, stages dependencies, runs the Python, browser and Rust tests, then packages the installer. On the disposable runner, `windows/smoke.ps1` installs the executable, checks the WebView2 library, imports a project and tests native shutdown and restart. Successful builds produce an **Audiobook-Studio-Windows-x64** artifact.
+
+To prepare a release, match the versions in `desktop/Cargo.toml` and `frontend/package.json`, refresh both lockfiles and add one `## [X.Y.Z]` entry in [CHANGELOG.md](../CHANGELOG.md) with **Install** and **Upgrade** sections. Pushing the matching `vX.Y.Z` tag runs validation and publishes the tested installer with those notes. A failed run can resume an unpublished draft. A published version requires a new version and tag.
+
+Configure the repository secrets `WINDOWS_CERTIFICATE_BASE64` (base64 PFX with a private key) and `WINDOWS_CERTIFICATE_PASSWORD` for signed releases. The workflow verifies the installer signature and timestamp before installation. Leaving both unset creates an unsigned prerelease. An incomplete configuration fails the build.
 
 ## Smoke test on a clean Windows account
 

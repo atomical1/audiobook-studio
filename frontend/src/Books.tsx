@@ -9,17 +9,37 @@ import { ErrorNotice, projectUrl, systemUrl } from "./common"
 
 function ImportBook({ close }: { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const submitted = useRef(false)
   const [paste, setPaste] = useState(false)
   const [message, setMessage] = useState("")
   const create = useMutation({
     mutationFn: api.import,
-    onSuccess: result => window.location.assign(projectUrl(result.id)),
+    onSuccess: result => {
+      submitted.current = true
+      window.location.assign(projectUrl(result.id))
+    },
   })
+
+  function hasDraft() {
+    const fields = dialog.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
+    return !submitted.current && Array.from(fields ?? []).some(field => field.value !== "")
+  }
+
+  function cancel() {
+    if (!create.isPending && (!hasDraft() || window.confirm("Discard this book import?"))) close()
+  }
 
   useEffect(() => {
     const el = dialog.current!
+    function beforeUnload(event: BeforeUnloadEvent) {
+      if (hasDraft()) event.preventDefault()
+    }
+    window.addEventListener("beforeunload", beforeUnload)
     el.showModal()
-    return () => el.close()
+    return () => {
+      window.removeEventListener("beforeunload", beforeUnload)
+      el.close()
+    }
   }, [])
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -35,12 +55,12 @@ function ImportBook({ close }: { close: () => void }) {
 
   return <dialog aria-labelledby="import-title" ref={dialog} onCancel={e => {
     e.preventDefault()
-    if (!create.isPending) close()
+    cancel()
   }}>
     <form className="stack" onSubmit={submit}>
       <div className="between">
         <h2 id="import-title">Import book</h2>
-        <button type="button" className="icon" aria-label="Close import" disabled={create.isPending} onClick={close}><X /></button>
+        <button type="button" className="icon" aria-label="Close import" disabled={create.isPending} onClick={cancel}><X /></button>
       </div>
       <div className="row">
         <button aria-pressed={!paste} disabled={create.isPending} type="button" onClick={() => { setPaste(false); setMessage(""); create.reset() }}>

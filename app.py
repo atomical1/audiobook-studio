@@ -1,5 +1,5 @@
 """Audiobook Studio • local API and durable single-consumer queue."""
-import contextlib, threading, os, sys, subprocess, time, shutil, json, zipfile, io, re, importlib.util
+import contextlib, threading, os, sys, subprocess, shutil, json, zipfile, io, re, importlib.util
 from importlib.machinery import PathFinder
 from typing import Literal
 from pathlib import Path
@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
 import store as s
-from studio_platform import lock_exclusive, physical_memory, CONSOLE_FLAGS
+from engine.studio_platform import lock_exclusive, physical_memory, CONSOLE_FLAGS
 import soundtrack as sound
 import tempfile
 ACTIVE = ('queued', 'running', 'pausing', 'stopping')
@@ -139,6 +139,37 @@ async def local(req: Request, call_next):
 
 class Model(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+
+class Preferences(Model):
+    theme: Literal['light', 'dark'] | None = None
+    book: str | None = None
+    mix: dict[str, str | float | bool] | None = None
+
+
+@app.get('/api/preferences')
+def preferences():
+    values = {row['key']: json.loads(row['value'])
+              for row in s.query('select key, value from preferences')}
+    return dict(theme=values.pop('theme', ''), mixes=values)
+
+
+@app.post('/api/preferences')
+def save_preferences(change: Preferences):
+    # The private desktop port changes on restart. Keep editor state with
+    # the library, independently of the production revision and job queue.
+    updates = []
+    if change.theme is not None:
+        updates.append(('theme', s.dumps(change.theme)))
+    if change.book is not None or change.mix is not None:
+        if not change.book or change.mix is None:
+            raise ValueError('Include the project and its mix settings together.')
+        s.one('select id from projects where id=?', change.book)
+        updates.append((change.book, s.dumps(change.mix)))
+    with s.db(True) as conn:
+        conn.executemany('insert or replace into preferences(key, value) values(?, ?)', updates)
+    return preferences()
+
 
 class Job(Model):
     kind: Literal['scan', 'render', 'benchmark', 'design', 'clone', 'partial', 'assemble', 'preview', 'master']
@@ -320,7 +351,7 @@ def health(pid:str):
             if not cue['muted']:
                 try:
                     sound.check_source(pid,cue)
-                except (ValueError,OSError,s.subprocess.SubprocessError):
+                except (ValueError,OSError,subprocess.SubprocessError):
                     missing.append('Check sound • '+cue['name'])
     for x in s.query('select path from takes where p=?',pid):
         if x['path'] not in used:

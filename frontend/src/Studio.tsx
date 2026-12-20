@@ -108,7 +108,6 @@ function VoiceSetup() {
     <button onClick={() => setup.refetch()}>Check voice setup again</button>
   </div>
   if (!data?.available) return null
-  const retry = data.state === "failed" && data.runtime && models.every(name => data.installed.includes(name))
   const working = install.isPending || data.state === "running"
   const missing = models.some(name => !data.installed.includes(name))
   return <section className="panel stack">
@@ -120,7 +119,9 @@ function VoiceSetup() {
     <div><div className="label">Local models</div><code>{data.models}</code></div>
     {data.message && <p role="status" className={data.state === "failed" ? "notice error" : "notice"}>{data.message}</p>}
     <ErrorNotice error={setup.error || install.error} />
-    {!working && retry && <button onClick={() => install.mutate(false)}>Retry GPU check</button>}
+    {!working && data.runtime && <button onClick={() => install.mutate(false)}>
+      {data.state === "failed" ? "Retry GPU check" : "Check GPU"}
+    </button>}
     {!working && (missing || !data.runtime) && <>
       <p>Setup downloads several gigabytes over the internet. Keep Studio open until it finishes.</p>
       <div className="row wrap">

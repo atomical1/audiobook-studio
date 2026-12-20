@@ -1,19 +1,16 @@
 """Local index and immutable media adapter."""
-import sys, os, json, sqlite3, re, uuid, zlib, time, contextlib, zipfile, functools, wave, subprocess, posixpath
+import os, json, sqlite3, re, uuid, zlib, time, contextlib, zipfile, functools, wave, subprocess, posixpath
 from contextvars import ContextVar
 from pathlib import Path
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
 from urllib.parse import unquote
 import numpy as np
+from engine import speech as book, pacing
+from engine.speech import normalize
+from engine.studio_platform import CONSOLE_FLAGS
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / 'engine'))
-import heirs_full_book as book
-import heirs_nuanced_all as pacing
-import heirs_batch as batch
-import heirs_master_audiobook as mastering
-from heirs_finish_5_10 import normalize
-from studio_platform import CONSOLE_FLAGS
 ROOT = Path(os.environ.get('STUDIO_ROOT', '~/audiobook-project')).expanduser().resolve()
 ROOT.mkdir(exist_ok=True, parents=True)
 
@@ -57,12 +54,11 @@ def output_dir(b, job):
              'preview':'preview', 'master':'master', 'clone':'test', 'benchmark':'benchmark'}
     return fresh_dir(ROOT / 'output' / label_path(b['title']),
                      f"{group[job['kind']]}-{job['id']:04d}")
-book.ROOT = ROOT
-PLAN = safe(Path('scripts') / book.VOICE_SCRIPT.name)
+PLAN_NAME = 'Heirs_of_the_Force_Full_Voice_Script.json'
+PLAN = safe(Path('scripts') / PLAN_NAME)
 if not PLAN.is_file():
-    PLAN = safe(book.VOICE_SCRIPT.name)
-book.VOICE_SCRIPT = PLAN
-LEGACY = book.OUT = safe('output/heirs_full_book')
+    PLAN = safe(PLAN_NAME)
+LEGACY = safe('output/heirs_full_book')
 RENDERER = book.RENDERER
 RATE = book.RATE
 GAPS = {'within a sentence': 55, 'dialogue to attribution': 75, 'attribution to resumed dialogue': 75, 'sentence or ordinary transition': 150, 'speaker change': 200, 'question response': 250, 'new narration paragraph': 250, 'interruption': 50}
@@ -157,6 +153,7 @@ def init():
         CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY,p TEXT,key TEXT,take INTEGER,at REAL,how TEXT);
         CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,p TEXT,rev INTEGER,kind TEXT,state TEXT,opts TEXT,stats TEXT,created REAL,started REAL,ended REAL,error TEXT,attempt INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,p TEXT,kind TEXT,path TEXT,name TEXT,at REAL,meta TEXT);
+        CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS speaker_colors(role TEXT PRIMARY KEY, color TEXT UNIQUE NOT NULL);
         ''')
         c.execute('begin immediate')
@@ -532,7 +529,7 @@ def scan(b, job=-1):
             try:
                 safe(ROOT / 'output/narrator_only')
                 # The legacy format has no per-role hashes. Bind once to the import references.
-                folder = pacing.legacy_chapter_one(items)
+                folder = pacing.legacy_chapter_one(ROOT, items)
                 if not b.get('chapter_one_binding'):
                     b['chapter_one_binding'] = {r: vh[r] for r in {x['role'] for x in items}}
                 folders.append((2, safe(folder), [x for x in items if b['chapter_one_binding'].get(x['role']) == vh[x['role']]], 'narrator A'))

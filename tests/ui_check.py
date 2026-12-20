@@ -1,5 +1,5 @@
 """Use module entry point python -m tests.ui_check [--browser]. Temporary projects only."""
-import os, sys, socket, subprocess, tempfile, time, urllib.request, shutil
+import os, sys, socket, subprocess, tempfile, time, urllib.request
 from pathlib import Path
 
 def browser(base):
@@ -14,6 +14,8 @@ def browser(base):
 
         def click(k):
             page.locator('[data-do="' + k + '"]').first.click()
+            if k.startswith('nav:'):
+                page.locator('[data-do="' + k + '"].active').wait_for()
 
         def wait_for_audio(expression):
             # Playwright wait_for_function uses eval, blocked by Studio's CSP.
@@ -23,10 +25,14 @@ def browser(base):
                 page.wait_for_timeout(100)
             raise TimeoutError(expression)
 
-        def wait():
-            page.locator('#jobbox .badge').get_by_text('complete', exact=True).or_(page.locator('#jobbox .badge').filter(has_text='complete')).first.wait_for(timeout=45000)
+        def wait_for_job(kind):
+            # Generation and Overview share queue buttons. A previous job can
+            # still be visible while the new enqueue request is in flight.
+            job = page.locator('#jobbox').filter(has=page.locator('h2', has_text=kind + ' · #'))
+            job.locator('.badge', has_text='complete').wait_for(timeout=45000)
+
         click('existing')
-        wait()
+        wait_for_job('scan')
         click('nav:overview')
         page.get_by_text('Needs review', exact=True).last.wait_for()
         for i in (1, 2):
@@ -36,10 +42,10 @@ def browser(base):
             page.get_by_text('Take approved.', exact=False).wait_for()
             click('nav:overview')
         click('render')
-        wait()
+        wait_for_job('render')
         click('nav:overview')
         click('assemble')
-        wait()
+        wait_for_job('assemble')
         click('nav:review')
         wait_for_audio('Number.isFinite(document.querySelector("#track")?.duration)')
         page.fill('#seek', '0:02')
@@ -49,7 +55,7 @@ def browser(base):
         wait_for_audio('document.querySelector("#track").currentTime>2.1')
         click('nav:master')
         page.locator('#mix button[type=submit]').click()
-        wait()
+        wait_for_job('master')
         click('nav:master')
         page.get_by_text('Audiobook.m4b', exact=True).wait_for()
         for v in ('voices', 'generate', 'script', 'review', 'pace', 'settings', 'overview'):

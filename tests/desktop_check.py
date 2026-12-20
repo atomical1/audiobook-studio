@@ -58,6 +58,8 @@ def main(bundle):
         page = browser.new_page()
         errors = []
         page.on('pageerror', lambda err: errors.append(err.stack or str(err)))
+        # Exercise the same cancellable event used by the native close handler.
+        may_close = "window.dispatchEvent(new Event('beforeunload', {cancelable: true}))"
         root = Path(path)
         with desktop(root, bundle) as base:
             page.goto(base + '/studio/')
@@ -65,11 +67,25 @@ def main(bundle):
             page.get_by_role('button', name='Paste text').click()
             page.get_by_label('Book title').fill('Le café')
             page.get_by_label('Manuscript').fill('A new day began.')
+            assert not page.evaluate(may_close)
+            page.keyboard.press('Escape')
+            assert page.get_by_label('Manuscript').input_value() == 'A new day began.'
             page.get_by_role('button', name='Create project').click()
             page.get_by_role('heading', name='Le café').wait_for()
             page.get_by_role('link', name='Script', exact=True).click()
-            page.locator('#edit textarea').wait_for()
-            assert page.locator('#edit textarea').input_value() == 'A new day began.'
+            text = page.locator('#edit textarea')
+            assert text.input_value() == 'A new day began.'
+            assert page.evaluate(may_close)
+            text.fill('The sun rose.')
+            assert not page.evaluate(may_close)
+            page.get_by_role('button', name='Back to workspace').click()
+            assert text.input_value() == 'The sun rose.'
+            page.get_by_role('button', name='Save edits').click()
+            page.get_by_text('Changes saved').wait_for()
+            assert page.evaluate(may_close)
+            page.get_by_role('button', name='Switch appearance').click()
+            page.get_by_role('button', name='Mastering', exact=True).click()
+            page.locator('#mix select[name=format]').select_option('wav')
             page.get_by_role('button', name='Back to workspace').click()
             page.get_by_role('heading', name='Le café').wait_for()
             info = page.request.get(base + '/api/system').json()
@@ -83,6 +99,11 @@ def main(bundle):
             page.goto(base + '/studio/')
             page.get_by_role('link', name='Le café', exact=True).click()
             page.get_by_role('heading', name='Le café').wait_for()
+            page.get_by_role('link', name='Mastering', exact=True).click()
+            page.locator('#mix select[name=format] option[value=wav]:checked').wait_for(state='attached')
+            assert page.locator('html').evaluate("el => el.classList.contains('light')")
+            page.get_by_role('button', name='Script', exact=True).click()
+            assert page.locator('#edit textarea').input_value() == 'The sun rose.'
         assert not errors, errors
         browser.close()
         print('Desktop launch, import, editor, shutdown and restart passed')

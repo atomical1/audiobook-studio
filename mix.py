@@ -1,8 +1,10 @@
 """Verified sample-accurate chapter assembly and versioned mastering."""
-import json, wave, shutil, tempfile, subprocess
+import json, wave, shutil, tempfile
 import store as s
 import soundtrack
-from store import RATE, book, mastering, Path
+from pathlib import Path
+from engine import mastering, speech as book
+from store import RATE
 
 def disk(path, need):
     if shutil.disk_usage(path).free < need + 32000000:
@@ -28,7 +30,7 @@ def waveout(path):
 def emit(write, rows, base=0):
     markers = []
     total = base
-    for i, x in enumerate(rows):
+    for x in rows:
         if not x['take']:
             continue
         gap = x['ms'] if markers else 0
@@ -265,5 +267,5 @@ def build(b, o, kind, folder, check):
         if o['dry']:
             dest = folder / 'Speech.wav'
             speech.replace(dest)
-            s.asset(pid, 'dry', dest, seconds=seconds)
+            s.asset(pid, 'dry', dest, job=o.get('job'), seconds=seconds)
         print(f'Verified {final.name} • {seconds:.2f} seconds', flush=True)

@@ -1,12 +1,11 @@
 """Isolated tests. No CUDA, network access, model downloads or production writes."""
-import os, sys, tempfile, unittest, time, io, contextlib, json, zipfile, shutil, subprocess, wave, math, copy
+import os, tempfile, unittest, time, json, zipfile, shutil, wave
 from pathlib import Path
 from unittest.mock import patch
-from types import SimpleNamespace
 ROOT = tempfile.TemporaryDirectory()
 os.environ['STUDIO_ROOT'] = ROOT.name
 import store as s, worker, mix, app
-from tests.fixtures import legacy, plan, tone
+from tests.fixtures import legacy, narrator_assembly, plan, tone
 from fastapi.testclient import TestClient
 
 class Fake:
@@ -260,13 +259,13 @@ class Cases(unittest.TestCase):
         audio = legacy1 / (x['id'] + '.wav')
         tone(audio)
         s.book.save_json(audio.with_suffix('.json'), dict(item=x, hash=s.book.digest(s.book.read_pcm(audio))))
-        s.book.assemble(legacy1, items, 'Heirs_Chapter_01_Narrator_A')
+        narrator_assembly(s.book, legacy1, items)
         b = s.scan(s.create(s.read(s.PLAN), legacy=True))
         self.assertTrue(all((x['take'] for x in s.status(b, 1)['1'])))
         self.assertEqual(len(s.assets('existing', 'assembly')[0]['meta']['markers']), 5)
         tone(legacy1 / 'Heirs_Chapter_01_Narrator_A.wav')
         with self.assertRaises(RuntimeError):
-            s.pacing.legacy_chapter_one(items)
+            s.pacing.legacy_chapter_one(s.ROOT, items)
 
     def test_adaptive_limits(self):
         xs = [dict(x, id=f'{i:03}-01') for i, x in enumerate([plan()['chapters']['1']['clips'][0]] * 8)]

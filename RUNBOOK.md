@@ -1,40 +1,33 @@
-# Updating to Studio 1.2 from Studio 1.0 or 1.1
+# Windows setup and recovery
 
-Pause any jobs and wait for them to stop, then stop Studio with Ctrl+C. Save the intact release ZIP in `~/audiobook-project/scripts/`. Run the following in Ubuntu.
+## Install or upgrade
 
-```bash
-cd ~/audiobook-project
-python3 scripts/AudiobookStudio_1.2.zip && bash AudiobookStudio/start.sh
-```
+1. Download the Windows x64 installer from [GitHub Releases](https://github.com/sentine1588/audiobook-studio/releases). Unsigned prereleases are for testing. For upgrades, pause or finish active jobs, close Studio and back up your library.
+2. Run the installer under your Windows account. Launch **Audiobook Studio** from Start. Check the project folder under **System**. The default is `%USERPROFILE%\audiobook-project`. To use another folder, set `STUDIO_ROOT` in Windows user environment variables before launching.
+3. Import a book or open a project from **Library**. Editing, playback, assembly and mastering use the bundled runtime and media tools.
 
-The installer backs up replaced app files and checks for local edits. Existing projects, audio and scripts remain in place. Refresh your browser with Ctrl+Shift+R. Open **Audio review → Place sound** or **Music & SFX**. The [sound editor guide](README.md#music--sfx) walks you through placing, auditioning and exporting a sound. Keep existing linked projects in place. An upgrade needs no reimport, new generation or dependency setup.
+## Migrate a Studio 1.2 library
 
-The updater accepts the previously supplied move_voice_plan.py change to store.py. The old migration helper can decline a later undo because Studio itself was updated. Do not force the earlier store.py back over 1.2. Keep the updated version together with your project backup.
+Close Studio and any separate renderers before copying. Keep an intact backup. Copy the library to a separate Windows folder, including `.audiobook-studio`, books, scripts, voices, music, sound effects, output and any original root-level voice plan. Preserve relative paths. The old Python environment and application files are unnecessary.
 
-# First run on your PC
+Set `STUDIO_ROOT` to the copy. Projects with a Studio index appear automatically. If you only have the original voice plan and its cache, choose **Import existing project** and wait for the scan to finish. Check **Settings → Project health & storage**, chapter counts, selected takes and voice assignments against the backup. A missing or changed chosen take requires review. Restore its original file or approve a replacement in **Audio review**.
 
-1. In Ubuntu, run `cd ~/audiobook-project && explorer.exe .`. For a fresh install, extract only the AudiobookStudio folder from the ZIP into that folder. The app should be at `~/audiobook-project/AudiobookStudio/start.sh`. Leave your existing scripts, `.venv`, voices, full voice plan, music and output folders in place.
-2. In Ubuntu run
+Assemble a verified chapter, check several speakers and compare the transition timing. Use **Mastering** to export an M4B with matching settings and check the duration, chapter markers and audible transitions. Keep the backup until these checks pass.
 
-   ```bash
-   cd ~/audiobook-project/AudiobookStudio
-   bash setup.sh
-   bash start.sh
-   ```
+## Generate speech locally
 
-   Leave the terminal open. The launcher tries to open your Windows browser. You can also go to **http://127.0.0.1:8765**. For later launches, only the last command is needed from this directory. If the application is on a Windows drive, `Start Studio.cmd` is an additional shortcut after setup.
+Open **System** and choose **Install runtime & models**. Setup downloads several gigabytes. Keep Studio open until the CUDA check and downloads finish. If the models are already available, choose **Install runtime only**. Use complete directories under the displayed location or set `STUDIO_MODELS` to their parent folder before launch.
 
-3. Choose **Import existing project** on the Library screen. This queues a scan. Wait for **complete** in Generation. Use **Overview** to check the verified counts and **Settings** to see the scan report. Your supplied v1 plan had 22 chapters, 3,492 clips and 11 roles. A revised plan can have different totals. If a large number of lines unexpectedly appear missing, check the plan, voice pairs, renderer and job log before generating anything.
-4. Open **Voice Studio** and listen to Narrator, Han and Em Teedee. Confirm the other cast entries are ready. Open **Audio review** for Chapter 14 and search for `106-01`. Check the spoken override and play the saved take. For Chapter 1, look for the Narrator A scan message if that alternate source was used.
-5. Choose **Overview → Clear**, check Chapter 10 and click **Assemble**. This reads accepted speech. It never calls Qwen. When the job completes, open **Audio review**, choose Chapter 10, enter `3:56` and click **Jump**. The clip ID follows the timing of the selected assembly. Check the earlier Tenel Ka issue by ear. The old timestamp can shift with pacing edits.
-6. In **Mastering**, add the normal and action tracks. Choose them in their respective menus. The linked project defaults to the nine Heirs cues. For a smooth first listen, use a short preview around the alarm near the end of Chapter 2 and another in Chapter 11. Check that the voices stay clear and the ducking sounds natural. Set both music menus to **None** for speech alone.
-7. Choose **Whole book** and **M4B**. If the verified announcement cache was found, keep announcements selected and set the chapter gap to 0.5 seconds. The pause after each spoken title is also 0.5 seconds. Save the finished file from **Mastering → Export history**.
+- `Qwen3-TTS-12Hz-1.7B-Base`
+- `Qwen3-TTS-12Hz-1.7B-VoiceDesign`
+- `whisper-base.en`
 
-## Optional real GPU check
+Use **Check GPU** after a driver update. If setup identifies an incomplete model, restore its files or move the incomplete folder aside before retrying. Check `%LOCALAPPDATA%\com.audiobookstudio.desktop\desktop.log` before relaunching for details.
 
-Use **Voice Studio → Test clone** with a fresh short line. For a batch test, create a separate project from `examples/Night_Crossing.json`, map its three roles to library voices and choose both chapters. Run **Generation → Benchmark**. It exercises 1, 2, 4 and 8 on the available lines. For an actual full batch of eight, select a longer chapter and use **Benchmark** on the linked book. Benchmark samples are separate from accepted takes. Run **Generate selected** on the small sample project. Pause at a work boundary, resume, and listen to accepted and rejected takes. Retry a single clip and confirm its neighbors remain selected. Keep the main book untouched during this check.
+For an offline GPU check, disconnect after setup and open a disposable project with a short script. Design a voice or import a reference you have permission to use. Listen to a clone test, assign the voice and run **Benchmark** with enough lines to exercise batches of eight. Compare the Whisper transcript, accepted clips and elapsed generation time with the previous setup. Run **Generate missing**, pause, resume and retry a single clip. Verify that the surrounding takes stay selected. Listen to the finished export before using the new setup for production.
 
-## Restart and recovery
+## Recovery
 
-Use **Pause** or **Cancel** from Generation and wait for the state change before closing Ubuntu. Resume interrupted jobs in Job history. If the plan changed, launch a new missing-only run. Use **Settings → Revision history** to restore an earlier version of the editable book. Choose older takes in Audio review. Back up the entire project including the hidden `.audiobook-studio` folder while Studio and the CLI renderer are stopped.
+Use **Job queue** to pause or cancel work. Model loading and encoding can take time to reach a checkpoint. On reopening, inspect the log of any interrupted job and resume it. If the project revision changed, start a new job from the current revision. **Settings → Revision history** restores a saved script and configuration. **Audio review** lets you select an older compatible performance.
 
+To roll back a migration, close Studio and reopen your original backup with the previous application. A voice plan export alone omits recordings, approvals and history.

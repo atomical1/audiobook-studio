@@ -1,6 +1,5 @@
 """Synthetic projects and audio. Never imported by the normal app."""
-import time, json, math, struct, wave
-from types import SimpleNamespace
+import json, math, struct, wave
 
 def plan():
 
@@ -14,6 +13,22 @@ def tone(path, sec=1.4, hz=330):
         w.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
         w.writeframes(b''.join((struct.pack('<h', int(4000 * math.sin(i * hz * math.pi / 12000))) for i in range(round(sec * 24000)))))
 
+def narrator_assembly(book, folder, items):
+    """Reproduce the legacy narrator A WAV and matching millisecond timing file."""
+    data = bytearray()
+    timings = []
+    for index, item in enumerate(items):
+        start = len(data) / (2 * book.RATE)
+        timings.append(f"{start:.3f}\t{item['id']}\t{item['role']}\t{item['text']}")
+        data.extend(book.read_pcm(folder / (item['id'] + '.wav')))
+        if index + 1 < len(items):
+            gap = item['gap']
+            if items[index + 1]['role'] != item['role']:
+                gap += 0.15
+            data.extend(bytes(2 * round(book.RATE * gap)))
+    book.write_pcm(folder / 'Heirs_Chapter_01_Narrator_A.wav', data)
+    (folder / 'Heirs_Chapter_01_Narrator_A_timing.tsv').write_text('\n'.join(timings), encoding='utf8')
+
 def legacy(s):
     d = plan()
     for r in ['iris', 'rowan', 'narrator']:
@@ -24,8 +39,15 @@ def legacy(s):
     b = s.book
     for n, ch in d['chapters'].items():
         items = ch['clips']
-        refs = {r: (str(s.ROOT / 'voices' / r / 'reference.wav'), 'The fog lifted.') for r in ['iris', 'rowan', 'narrator']}
-        base, sig = b.make_base(int(n), items, refs, SimpleNamespace(mode='original', attention='sdpa'))
+        hashes = {role: b.voice_hash((s.ROOT / 'voices' / role / 'reference.wav', 'The fog lifted.'))
+                  for role in {item['role'] for item in items}}
+        signature = dict(model=b.MODEL, mode='original', attention='sdpa',
+                         renderer=b.RENDERER, clips=items, voice_hashes=hashes)
+        key = b.digest(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode())[:16]
+        base = s.LEGACY / f'chapter_{int(n):02d}' / ('sdpa-' + key)
+        (base / 'takes').mkdir(parents=True, exist_ok=True)
+        b.save_json(base / 'plan.json', items)
+        b.save_json(base / 'signature.json', signature)
         for x in items:
             path = base / (x['id'] + '.wav')
             if x['role'] == 'iris':

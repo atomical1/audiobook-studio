@@ -78,6 +78,9 @@ function Overview({ book, busy }: { book: Project; busy: boolean }) {
       <div><div className="label">Speaker checks</div><strong className={count.inferred ? "amber" : ""}>{count.inferred}</strong></div>
     </div>
     {busy && <a className="notice" href={queueUrl}><ListMusic />Work is queued or running. View job queue <ChevronRight /></a>}
+    {!!book.skipped?.length && <p className="notice">
+      {book.skipped.length} EPUB entries had no readable text. Check the manuscript before generation.
+    </p>}
     {!busy && missing.length > 0 && <a className="notice" href={editor(book.id, "voices")}>
       <Mic />Assign voices for {missing.slice(0, 3).join(", ")}{missing.length > 3 && " and " + (missing.length - 3) + " more"}. Open Voice Studio <ChevronRight />
     </a>}

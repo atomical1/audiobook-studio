@@ -40,6 +40,7 @@ export type Project = {
   cover: string
   rev: number
   attention: string
+  skipped: unknown[]
   roles: string[]
   cast: Record<string, string>
   voices: { id: string; available: boolean }[]
