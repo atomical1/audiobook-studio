@@ -161,7 +161,7 @@ class Cases(unittest.TestCase):
 
     def test_shelf_and_health(self):
         folder=s.mkdir(s.ROOT/'books/02_Night')
-        (folder/'script.json').write_text(s.dumps(plan()))
+        (folder/'script.json').write_text(s.dumps(plan()), encoding='utf8')
         items=app.library()['shelf']
         self.assertEqual(len(items),1)
         pid=app.import_folder(items[0]['key'])['id']
@@ -490,7 +490,7 @@ class Cases(unittest.TestCase):
         def hear(path):
             if str(path).endswith('reference.wav'):
                 return 'The fog lifted.'
-            if '/1/takes/' in str(path):
+            if '/1/takes/' in Path(path).as_posix():
                 app.control(i, 'pause')
                 return 'Are we there?'
             return 'Look!'

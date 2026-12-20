@@ -8,12 +8,20 @@ def browser(base):
         br = pw.chromium.launch(headless=True)
         page = br.new_page(viewport={'width': 1440, 'height': 900})
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('pageerror', lambda e: errors.append(e.stack or str(e)))
         page.on('dialog', lambda d: d.accept())
         page.goto(base)
 
         def click(k):
             page.locator('[data-do="' + k + '"]').first.click()
+
+        def wait_for_audio(expression):
+            # Playwright wait_for_function uses eval, blocked by Studio's CSP.
+            for _ in range(150):
+                if page.evaluate(expression):
+                    return
+                page.wait_for_timeout(100)
+            raise TimeoutError(expression)
 
         def wait():
             page.locator('#jobbox .badge').get_by_text('complete', exact=True).or_(page.locator('#jobbox .badge').filter(has_text='complete')).first.wait_for(timeout=45000)
@@ -33,12 +41,12 @@ def browser(base):
         click('assemble')
         wait()
         click('nav:review')
-        page.wait_for_function('Number.isFinite(document.querySelector("#track")?.duration)')
+        wait_for_audio('Number.isFinite(document.querySelector("#track")?.duration)')
         page.fill('#seek', '0:02')
         click('seek')
         page.locator('#now').filter(has_text='002-01').wait_for()
         click('play')
-        page.wait_for_function('document.querySelector("#track").currentTime>2.1')
+        wait_for_audio('document.querySelector("#track").currentTime>2.1')
         click('nav:master')
         page.locator('#mix button[type=submit]').click()
         wait()

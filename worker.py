@@ -1,7 +1,8 @@
 """One isolated job. Qwen uses the bundle's own spawned GPU worker."""
-import os, sys, functools, traceback, time, contextlib, fcntl, json
+import os, sys, functools, traceback, time, contextlib, json
 import store as s
 from store import book, batch, Path
+from studio_platform import lock_exclusive
 os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1', DO_NOT_TRACK='1')
 
 class Stopped(Exception):
@@ -111,7 +112,7 @@ def run_job(job, b, o, check, stats):
                 heard = hear(path) if sec < 29 else ''
                 reason = book.grade({'text': text}, sec, heard)
                 if isdesign:
-                    path.with_suffix('.txt').write_text(text)
+                    path.with_suffix('.txt').write_text(text, encoding='utf8')
                     s.addvoice(name, path, text, prompt=prompt + book.STYLE, seed=seed, option=chr(65 + i), model=book.DESIGN_MODEL, attention='sdpa', heard=heard, reason=reason, job=job['id'])
                 else:
                     s.asset(pid, 'clone', path, name + ' • test', voice=o['voice'], heard=heard, text=text, reason=reason, seed=seed)
@@ -225,13 +226,24 @@ def locks():
                 continue
             f = stack.enter_context(s.safe(p).open('a'))
             try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_exclusive(f)
             except BlockingIOError:
                 raise ValueError('Another renderer is active. Finish it and resume this job.')
         yield
 
-def main(i):
+def main(i, attempt=None):
     job = s.one('select * from jobs where id=?', i)
+    if attempt is None:
+        attempt = job['attempt']
+    try:
+        with s.worker_attempt(i, attempt):
+            execute_job(job)
+    except s.StaleAttempt:
+        print('This job attempt is no longer active.', flush=True)
+
+
+def execute_job(job):
+    i = job['id']
     stats = json.loads(job['stats'])
     start = time.monotonic()
     prev = stats.get('elapsed', 0)
@@ -253,6 +265,8 @@ def main(i):
             run_job(job, b, json.loads(job['opts']), check, stats)
             if stats.get('failed'):
                 state = 'review'
+    except s.StaleAttempt:
+        raise
     except Stopped as e:
         state = 'paused' if str(e) == 'pausing' else 'cancelled'
     except (Exception, SystemExit) as e:
@@ -262,4 +276,4 @@ def main(i):
     stats['elapsed'] = prev + time.monotonic() - start
     s.execute('update jobs set state=?,stats=?,ended=?,error=? where id=?', state, s.dumps(stats), s.stamp(), err, i)
 if __name__ == '__main__':
-    main(int(sys.argv[1]))
+    main(int(sys.argv[1]), int(sys.argv[2]))

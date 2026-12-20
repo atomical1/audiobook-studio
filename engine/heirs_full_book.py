@@ -8,18 +8,33 @@ import argparse, difflib, hashlib, json, multiprocessing as mp, os, re, subproce
 from collections import Counter
 from functools import partial
 from pathlib import Path
-import fcntl
+from studio_platform import lock_exclusive, CONSOLE_FLAGS
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 MODEL = 'Qwen/Qwen3-TTS-12Hz-1.7B-Base'
 DESIGN_MODEL = 'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign'
 ASR = 'openai/whisper-base.en'
+# The original Studio 1.2 renderer digest is the compatibility ID for this
+# speech pipeline. Keep it stable across packaging, OS and line-ending changes.
+# Assign a new ID when generation semantics change incompatibly.
+RENDERER = '29cbb236048b63419f97530eca77aefeef686d1af72da839770973e7beff213b'
 RATE = 24000
 OUT = ROOT / 'output' / 'heirs_full_book'
 VOICE_SCRIPT = ROOT / 'Heirs_of_the_Force_Full_Voice_Script.json'
 ALIASES = {'tenel_ka': ('tenel_ka','tenelka','tenel'), 'luke': ('luke','luke_skywalker'),
            'han': ('han','han_solo'), 'em_teedee': ('em_teedee','emteedee','mt_droid'), 'qorl': ('qorl',), 'tionne': ('tionne',)}
+
+def model_source(model_id):
+    """Resolve local model files without changing model IDs in project metadata."""
+    folder = os.environ.get('STUDIO_MODELS')
+    if not folder:
+        return model_id
+    path = Path(folder).expanduser().resolve() / model_id.rsplit('/', 1)[-1]
+    if not path.is_dir():
+        raise FileNotFoundError(f'Model directory missing: {path}')
+    return str(path)
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -68,7 +83,7 @@ def worker(conn,refs,mode,attention="sdpa"):
         import torch
         from qwen_tts import Qwen3TTSModel
         if not torch.cuda.is_available(): raise RuntimeError('CUDA unavailable in active Python environment')
-        model=Qwen3TTSModel.from_pretrained(MODEL,device_map='cuda:0',dtype=torch.bfloat16,attn_implementation=attention)
+        model=Qwen3TTSModel.from_pretrained(model_source(MODEL),device_map='cuda:0',dtype=torch.bfloat16,attn_implementation=attention)
         conn.send(('ready',torch.cuda.get_device_name(0)))
         prompts={}
         while True:
@@ -154,13 +169,13 @@ def recognizer(device='gpu'):
     from transformers import pipeline
     gpu=device=='gpu'
     print('Loading Whisper on',device.upper(),flush=True)
-    asr=pipeline('automatic-speech-recognition',model=ASR,device=0 if gpu else -1)
+    asr=pipeline('automatic-speech-recognition',model=model_source(ASR),device=0 if gpu else -1)
     actual=next(asr.model.parameters()).device
     if actual.type!=('cuda' if gpu else 'cpu'):
         raise RuntimeError(f'Unexpected Whisper device {actual}')
     print('Whisper ready on',torch.cuda.get_device_name(0) if gpu else 'CPU',actual,flush=True)
     def hear(p):
-        raw=subprocess.check_output(['ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-ac','1','-ar','16000','-f','f32le','-'])
+        raw=subprocess.check_output(['ffmpeg','-nostdin','-loglevel','error','-i',str(p),'-ac','1','-ar','16000','-f','f32le','-'], creationflags=CONSOLE_FLAGS)
         audio=np.frombuffer(raw,dtype='<f4').copy()
         if len(audio)>30*16000: raise ValueError(f'{p} exceeds 30 seconds')
         if len(audio)<32000:audio=np.pad(audio,(3200,32000-len(audio)))
@@ -349,7 +364,7 @@ def voice_hash(ref):
 def make_base(number,items,refs,a):
     # Include reference content and generation options, not unrelated chapters.
     signature={'model':MODEL,'mode':a.mode,'attention':a.attention,
-               'renderer':digest(Path(__file__).read_bytes()),'clips':items,
+               'renderer':RENDERER,'clips':items,
                'voice_hashes':{r:voice_hash(refs[r]) for r in sorted({x['role'] for x in items})}}
     key=digest(json.dumps(signature,sort_keys=True,ensure_ascii=False).encode())[:16]
     base=OUT/f'chapter_{number:02d}'/(a.attention+'-'+key)
@@ -392,7 +407,7 @@ def design_worker(conn,refs,mode,attention='sdpa'):
         import torch
         from qwen_tts import Qwen3TTSModel
         if not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
-        model=Qwen3TTSModel.from_pretrained(DESIGN_MODEL,device_map='cuda:0',dtype=torch.bfloat16,attn_implementation=attention)
+        model=Qwen3TTSModel.from_pretrained(model_source(DESIGN_MODEL),device_map='cuda:0',dtype=torch.bfloat16,attn_implementation=attention)
         conn.send(('ready',torch.cuda.get_device_name(0)))
         while True:
             job=conn.recv()
@@ -560,7 +575,7 @@ def main():
     if a.auditions is not None and numbers:ap.error('Use auditions without chapter selection')
     OUT.mkdir(parents=True,exist_ok=True)
     with (OUT/'render.lock').open('a') as lock:
-        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:lock_exclusive(lock)
         except BlockingIOError:raise SystemExit('Another full-book render or audition is active')
         if a.auditions is not None:
             audition(a.auditions or list(AUDITIONS),a)

@@ -25,7 +25,7 @@ const url=(kind,id)=>'/media/'+kind+'/'+id
 const player=(kind,id)=>`<audio controls preload="none" src="${url(kind,id)}"></audio>`
 const download=(kind,id)=>`<a class="btn small" href="${url(kind,id)}?download=true" download>${icon('Download')}Save</a>`
 const pages={library:['Library','Library'],overview:['Overview','LayoutDashboard'],script:['Script','FileText'],voices:['Voice Studio','MicVocal'],generate:['Generation','AudioLines'],review:['Audio review','Headphones'],pace:['Pacing','SlidersHorizontal'],sound:['Music & SFX','Music'],master:['Mastering','Disc3'],settings:['Settings','Settings']}
-let lib,b,sys,jobs=[],view='library',ch=1,rows=[],cid,selection=new Set(),chosen=new Set(),voiceId,roleId,filter='',search='',speaker='',currentJob,marks=[],activeAsset,seq=0,toastTime,renderedJobState='',audioList=[],localVoice,batch=8
+let lib,b,sys,jobs=[],view='library',ch=1,rows=[],cid,selection=new Set(),chosen=new Set(),voiceId,roleId,filter='',search='',speaker='',currentJob,marks=[],activeAsset,seq=0,toastTime,renderedJobState='',audioList=[],localVoice,batch=8,desktop=false
 const bookUrl=()=>'/api/books/'+b.id, assets=k=>b.assets.filter(x=>x.kind===k), chapters=()=>b.chapters.map(x=>x.n)
 const live=j=>['running','pausing','stopping','queued'].includes(j.state)
 const busy=()=>jobs.find(j=>j.p===b?.id&&live(j))
@@ -52,6 +52,7 @@ function navigation(){
  const nav=names=>`<nav>${names.map(x=>btn('nav:'+x,pages[x][0],pages[x][1],view===x?'active':'')).join('')}</nav>`
  $('#rail').innerHTML=`<div class="brand"><i>${icon('AudioLines')}</i>Audiobook Studio</div>
  ${b?btn('switch',`<span class="name">${esc(b.title)}</span>${icon('ChevronsUpDown')}`,'BookOpen','switch'):''}
+ ${desktop?btn('workspace','Back to workspace','ChevronLeft','ghost'):''}
  <div class="navtitle">Workspace</div>${nav(b?['library','overview','script','voices']:['library'])}
  ${b?`<div class="navtitle">Production</div>${nav(['generate','review','pace','sound','master'])}`:''}
  <div class="foot">${b?nav(['settings']):''}<div class="device" id="device"></div></div>`
@@ -65,9 +66,10 @@ function telemetry(){
  const q=jobs.filter(live)
  $('#queue').innerHTML=b?btn('nav:generate',q.length?`${q.length} active / queued`:'Job queue','ListMusic','ghost small'):''
 }
-async function openBook(id,to='overview'){
+async function openBook(id,to='overview',chapter=null){
  if(view==='sound'&&!leaveDesk())return
  b=await api('/api/books/'+id);localStorage.book=id;ch=b.chapters[0].n;cid=roleId=voiceId=activeAsset=currentJob=null;selection=new Set(chapters());chosen.clear();search=filter=speaker=''
+ if(chapters().includes(chapter))selectChapter(chapter)
  await go(to)
 }
 async function refresh(){
@@ -85,6 +87,12 @@ async function go(v,reset=true){
    const data=await api(bookUrl()+'/chapters/'+ch)
    if(token!==seq)return
    rows=data;if(!rows.some(x=>x.id===cid))cid=rows[0].id
+ }
+ // Pause before unmounting. Media events may arrive after navigation.
+ const previous=$('#track')
+ if(previous){
+   previous.onplay=previous.onpause=previous.ontimeupdate=previous.onseeked=previous.onloadedmetadata=null
+   previous.pause()
  }
  $('#page').innerHTML=({library,overview,script:editor,review:editor,voices,generate,pace,sound:soundPage,master,settings})[view]()
  if(v==='overview'||v==='generate')renderChapters()
@@ -406,6 +414,10 @@ async function action(a){
  const [k,v]=a.split(':'),x=rows.find(x=>x.id===cid)
  let t=$('#track')
  switch(k){
+ case 'workspace':
+   if(view==='master')rememberMix()
+   if(view!=='sound'||leaveDesk())location.assign('/studio/'+(b?'?book='+encodeURIComponent(b.id):''))
+   break
  case 'close':$('#modal').close();break
  case 'menu':$('#rail').classList.toggle('show');break
  case 'theme':localStorage.theme=document.documentElement.classList.toggle('light')?'light':'dark';navigation();break
@@ -534,7 +546,11 @@ async function poll(){
 async function boot(){
  document.documentElement.classList.toggle('light',localStorage.theme==='light')
  await refresh()
- if(lib.books.some(x=>x.id===localStorage.book))await openBook(localStorage.book)
+ const params=new URLSearchParams(location.search)
+ desktop=params.has('book')
+ const id=params.get('book')||localStorage.book
+ const target=params.get('view')
+ if(lib.books.some(x=>x.id===id))await openBook(id,Object.hasOwn(pages,target)?target:'overview',Number(params.get('chapter')))
  else await go('library')
  const system=async()=>{try{sys=await api('/api/system');telemetry()}catch(e){console.warn(e)}}
  system();setInterval(system,6000);poll()

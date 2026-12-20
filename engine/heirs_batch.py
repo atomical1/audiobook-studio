@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Native Qwen batch benchmark and resumable full-book production."""
 import argparse
-import fcntl
+from studio_platform import lock_exclusive
 import json
 import os
 import time
@@ -19,7 +19,7 @@ def batch_worker(conn, refs, mode):
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA unavailable")
         model = Qwen3TTSModel.from_pretrained(
-            book.MODEL, device_map="cuda:0", dtype=torch.bfloat16,
+            book.model_source(book.MODEL), device_map="cuda:0", dtype=torch.bfloat16,
             attn_implementation="sdpa")
         prompts = {}
         # Do reference encoding before reporting readiness, so benchmarking
@@ -163,7 +163,7 @@ def benchmark(engine, refs, items, hear, root, timeout):
     out.mkdir(parents=True, exist_ok=True)
     summary = out / "summary.json"
     if summary.is_file():
-        cached = json.loads(summary.read_text())
+        cached = json.loads(summary.read_text(encoding="utf8"))
         if cached.get("signature") == sig and "selected_size" in cached:
             print("Using prior benchmark:", summary, flush=True)
             return cached
@@ -305,7 +305,7 @@ def main():
     book.OUT.mkdir(parents=True, exist_ok=True)
     with (book.OUT/"render.lock").open("a") as lock:
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            lock_exclusive(lock)
         except BlockingIOError:
             raise SystemExit("Wait for the current render before starting this one.")
         hear=book.recognizer("gpu")

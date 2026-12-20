@@ -2,7 +2,7 @@
 // Run only with tests/ui_check.py, against the disposable project created there.
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict')
 const base=process.argv[2], elements={}, listeners={}
-const el=(id)=>elements[id]??=({id,innerHTML:'',dataset:{},style:{},classList:{contains(){return false},remove(){},toggle(){}},value:id==='#scope'?'All chapters':'',closest(){},remove(){},close(){},scrollIntoView(){},getContext(){return {fillRect(){},fillText(){}}}})
+const el=(id)=>elements[id]??=({id,innerHTML:'',dataset:{},style:{},classList:{contains(){return false},remove(){},toggle(){}},value:id==='#scope'?'All chapters':'',closest(){},remove(){},close(){},pause(){},scrollIntoView(){},getContext(){return {fillRect(){},fillText(){}}}})
 const c=vm.createContext({console,URL,FormData,confirm:()=>true,localStorage:{},fetch:(p,o)=>fetch(base+p,o),setTimeout:()=>1,setInterval:()=>1,clearTimeout(){},window:{scrollTo(){}},document:{documentElement:el('html'),addEventListener:(ev,fn)=>listeners[ev]=fn,querySelector:q=>q==='#track'&&!el('#page').innerHTML.includes('id="track"')?null:el(q),querySelectorAll:()=>[]}})
 const run=x=>vm.runInContext(x,c)
 run(fs.readFileSync('web/icons.js','utf8'))

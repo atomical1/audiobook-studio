@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reassemble existing speech using contextual dialogue and narration pauses."""
 import argparse
-import fcntl
+from studio_platform import lock_exclusive
 import json
 import re
 from pathlib import Path
@@ -39,7 +39,7 @@ def is_dialogue_tag(previous, current):
 def find_base(chapter, items):
     refs = book.references({x["role"] for x in items})
     signature = dict(model=book.MODEL, mode="original", attention="sdpa",
-                     renderer=book.digest(Path(book.__file__).read_bytes()), clips=items,
+                     renderer=book.RENDERER, clips=items,
                      voice_hashes={r: book.voice_hash(refs[r]) for r in sorted(refs)})
     key = book.digest(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode())[:16]
     base = book.OUT / f"chapter_{chapter:02d}" / ("sdpa-" + key)
@@ -166,7 +166,7 @@ def main():
     book.OUT.mkdir(parents=True,exist_ok=True)
     with (book.OUT/"render.lock").open("a") as lock:
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            lock_exclusive(lock)
         except BlockingIOError:
             raise SystemExit("Wait for the active render to finish.")
         for n in numbers:

@@ -2,9 +2,9 @@
 
 ## What stays compatible
 
-The active runtime ships five unchanged Python files from the attached ZIP. The SHA-256 inventory below covers every Python file inspected in the supplied engine bundle. The older experimental and book-specific scripts remain in your original bundle, including the scripts that embed manuscript passages. Distribution includes no source book, real character recordings, model weights or user audiobook renders.
+The Windows port adapts the five original modules for portable locking and local model discovery. The inventory records the original Studio 1.2 files. The SHA-256 inventory below covers every Python file inspected in the supplied engine bundle. The older experimental and book-specific scripts remain in your original bundle, including the scripts that embed manuscript passages. Distribution includes no source book, real character recordings, model weights or user audiobook renders.
 
-- `heirs_full_book.py` supplies model IDs, Engine subprocess isolation and watchdog, source hashing, reference identity, PCM handling, Whisper recognition, grading, single-clip generation and VoiceDesign. Its bytes are part of the legacy renderer signature.
+- `heirs_full_book.py` supplies model IDs, Engine subprocess isolation and watchdog, source hashing, reference identity, PCM handling, Whisper recognition, grading, single-clip generation and VoiceDesign. The original renderer digest is retained as a compatibility ID. Change it when speech generation semantics change.
 - `heirs_batch.py` provides native list generation, matching prompt order, length sorting, batched evaluation and the size benchmark. Studio stages every output uniquely and commits successful rows before splitting failures. The worker has 60-second single and 120-second batch budgets, plus the original process grace and model startup allowance. A hard failure while loading a model stops the job and preserves finalized work.
 - `heirs_nuanced_all.py` remains the authoritative transition classifier. The adapter groups question and speaker-change variants under their corresponding editable controls. It invokes the separate Narrator A verifier against individual waveforms and the millisecond timing file if the regular Chapter 1 render is incomplete.
 - `heirs_finish_5_10.py` contributes the exact spelling normalizer. Punctuation alone uses a short silent PCM clip. Only full normalized transcript equality with valid duration qualifies as spelling repair. The existing fuzzy Whisper grade is retained for regular production. It cannot guarantee pronunciation or identity.
@@ -39,7 +39,7 @@ Tests used temporary projects and synthesized tones to check placement timing, p
 
 ## Operational limits
 
-Use one running Studio instance per production library. The queue holds the active CLI render locks and one Studio GPU lock per root. Separate unrelated roots on the same machine cannot coordinate through that lock. Jobs use cooperative stop points. Imported legacy audio depends on the source files remaining accessible. A single intermediate dry PCM WAV is subject to the standard WAV size limit. Check free disk space before long renders and use shorter chapter groups for exceptionally long books. Track levels and automatic speech verification should always receive a listening pass.
+Use one running Studio instance per production library. The queue holds the active CLI render locks and one Studio GPU lock per root. Separate unrelated roots on the same machine cannot coordinate through that lock. Jobs use cooperative stop points. Imported legacy audio depends on the source files remaining accessible. Studio streams raw PCM during mastering and supports RF64 for oversized WAV exports. Chapter listening copies still use standard WAV. Check free disk space before long renders and use shorter chapter groups for exceptionally long books. Track levels and automatic speech verification should always receive a listening pass.
 
 
 ## Inspected source inventory

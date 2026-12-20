@@ -1,10 +1,18 @@
-# Audiobook Studio 1.2
+# Audiobook Studio for Windows
+
+The Windows preview uses Tauri 2, WebView2, React, TypeScript, a private Python 3.12 service, SQLite and FFmpeg. See [Windows build instructions](desktop/README.md) and the [implementation plan](WINDOWS_PLAN.md). The Windows CI job builds a per-user NSIS installer. The installer and real GPU generation still need validation before client deployment.
+
+Launch from Start and open **System** to install the optional NVIDIA runtime. Choose **Install runtime only** to use existing local models. Place complete model directories named `Qwen3-TTS-12Hz-1.7B-Base`, `Qwen3-TTS-12Hz-1.7B-VoiceDesign` and `whisper-base.en` under the displayed models folder or set `STUDIO_MODELS` before launch. The combined install downloads missing models. Generation runs offline.
+
+Before migrating, stop both applications and back up the complete project. Copy the workspace including `.audiobook-studio`, voices, scripts and output into a separate Windows folder. Set `STUDIO_ROOT` to that copy or use the default `%USERPROFILE%\audiobook-project`. Check project health and selected takes before generating. The React workspace opens the existing editor for voice, script, audio and mastering tools. Editor theme and mix controls use browser storage and may reset on relaunch.
+
+## Legacy Studio 1.2 WSL instructions
 
 A private, single-user audiobook workstation for Ubuntu under WSL 2. Open the browser on Windows and keep the model, recordings and project data in Linux. Start with [the first-run guide](RUNBOOK.md). Read [the migration report](COMPATIBILITY.md) for the exact cache checks, integration boundaries and test coverage.
 
 ## Install
 
-Extract the folder next to the existing engine scripts in `~/audiobook-project`. The package includes a byte-for-byte copy of the five runtime modules. Keep all original scripts in place. You need your existing Python 3.12 Qwen environment with NumPy and the local model caches, plus FFmpeg and FFprobe on PATH. The installed Qwen, PyTorch, CUDA, Transformers, SoundFile and optional FlashAttention packages remain under your control.
+Extract the folder next to the existing engine scripts in `~/audiobook-project`. The package includes the five adapted runtime modules. Keep all original scripts in place. You need your existing Python 3.12 Qwen environment with NumPy and the local model caches, plus FFmpeg and FFprobe on PATH. The installed Qwen, PyTorch, CUDA, Transformers, SoundFile and optional FlashAttention packages remain under your control.
 
 ```bash
 cd ~/audiobook-project/AudiobookStudio
@@ -98,7 +106,7 @@ Studio tracks approvals and media paths in its index. Earlier versions of refere
 
 ## Implementation and testing
 
-FastAPI serves a static HTML, JavaScript and CSS client, with SQLite transactions, local HTTP byte ranges, polling and isolated Python workers. This avoids a second build toolchain or a Node runtime on the production PC. Inter and Lucide are included locally with licenses. No frontend build is required. The engine folder is unmodified. See `COMPATIBILITY.md` for the source inventory.
+FastAPI serves a static HTML, JavaScript and CSS client, with SQLite transactions, local HTTP byte ranges, polling and isolated Python workers. This avoids a second build toolchain or a Node runtime on the production PC. Inter and Lucide are included locally with licenses. No frontend build is required. The Windows port retains the Studio 1.2 renderer compatibility identifier. See `COMPATIBILITY.md` for the source inventory.
 
 For an isolated demo, run `bash start.sh --demo` then choose **Import existing project**. The demo creates a disposable two-chapter project with synthetic tones, simulated transcript mismatches and no actual speech. Keep playback volume low. The standalone JSON in examples can also be imported into the regular library and mapped to real voices.
 

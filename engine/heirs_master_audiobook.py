@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Master approved Heirs chapters with looping music and M4B chapter markers."""
 import argparse
-import fcntl
+from studio_platform import lock_exclusive, CONSOLE_FLAGS
 import json
 import shutil
 import subprocess
@@ -17,7 +17,7 @@ RATE = book.RATE
 
 def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-y", *map(str,args)], check=True)
+                    "-y", *map(str,args)], check=True, creationflags=CONSOLE_FLAGS)
 
 
 def collect(numbers):
@@ -133,7 +133,7 @@ def mix(dry, loop, metadata, seconds, output):
 
 def verify(path, expected, duration):
     result=subprocess.check_output(["ffprobe","-v","error","-show_chapters",
-                                   "-show_format","-show_streams","-of","json",str(path)])
+                                   "-show_format","-show_streams","-of","json",str(path)], creationflags=CONSOLE_FLAGS)
     info=json.loads(result)
     chapters=info.get("chapters",[])
     if len(chapters)!=len(expected):
@@ -171,7 +171,7 @@ def main():
     dest=book.OUT/"mastered"
     dest.mkdir(exist_ok=True)
     with (book.OUT/"render.lock").open("a") as lock:
-        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:lock_exclusive(lock)
         except BlockingIOError:raise SystemExit("Finish the active renderer before mastering.")
         ready=collect(numbers)
         suffix=(f"_preview_ch{a.preview_chapter:02d}.m4a" if a.preview else ".m4b")

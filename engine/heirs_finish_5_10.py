@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resolve punctuation-only clips and collect spoken rejected takes for listening."""
 import argparse
-import fcntl
+from studio_platform import lock_exclusive
 import json
 import re
 import shutil
@@ -12,7 +12,7 @@ import heirs_full_book as book
 def find_base(chapter, items):
     refs = book.references({x["role"] for x in items})
     signature = dict(model=book.MODEL, mode="original", attention="sdpa",
-                     renderer=book.digest(Path(book.__file__).read_bytes()),
+                     renderer=book.RENDERER,
                      clips=items,
                      voice_hashes={r: book.voice_hash(refs[r]) for r in sorted(refs)})
     key = book.digest(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode())[:16]
@@ -94,7 +94,7 @@ def main():
     book.OUT.mkdir(parents=True, exist_ok=True)
     with (book.OUT / "render.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive(lock)
         except BlockingIOError:
             raise SystemExit("Stop or finish the render first.")
         bases = {n: find_base(n, plans[n]) for n in chapters}
