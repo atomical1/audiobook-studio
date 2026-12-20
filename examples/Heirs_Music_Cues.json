@@ -1,0 +1,170 @@
+{
+  "title": "Heirs of the Force",
+  "schema_version": 1,
+  "default_track": "normal",
+  "boundary_rule": "Start at first sample of start clip; end after last sample of end clip. All other times use normal; fade music only. Multi-chapter cues continue over chapter announcements.",
+  "cues": [
+    {
+      "id": "A01",
+      "track": "action",
+      "name": "Emergency at the academy",
+      "start": {
+        "chapter": 2,
+        "clip": "108-01",
+        "paragraph": 64
+      },
+      "end": {
+        "chapter": 3,
+        "clip": "067-04",
+        "paragraph": 44
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "The alarm interrupts Luke's lesson; the students rush to the landing pad, and Luke faces the creature. Return to normal when it retreats."
+    },
+    {
+      "id": "A02",
+      "track": "action",
+      "name": "Qorl captures the twins / failed rescue",
+      "start": {
+        "chapter": 10,
+        "clip": "137-01",
+        "paragraph": 73
+      },
+      "end": {
+        "chapter": 12,
+        "clip": "024-01",
+        "paragraph": 18
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "The helmet reveals the threat; the escape attempts, blaster confrontation, Lowie's rescue flight and crash form one sustained sequence. Ease out when Em Teedee falls and Lowie starts traveling on foot."
+    },
+    {
+      "id": "A03",
+      "track": "action",
+      "name": "Lowie's dangerous Kashyyyk memory",
+      "start": {
+        "chapter": 12,
+        "clip": "041-01",
+        "paragraph": 35
+      },
+      "end": {
+        "chapter": 12,
+        "clip": "043-05",
+        "paragraph": 37
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "Build under the solo fiber harvest; end after Lowie narrowly escapes the predatory flower."
+    },
+    {
+      "id": "A04",
+      "track": "action",
+      "name": "Tenel Ka flees into the jungle",
+      "start": {
+        "chapter": 13,
+        "clip": "001-01",
+        "paragraph": 1
+      },
+      "end": {
+        "chapter": 13,
+        "clip": "003-04",
+        "paragraph": 3
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "Brief carryover of adrenaline from her escape; switch to normal when she stops to assess her injury."
+    },
+    {
+      "id": "A05",
+      "track": "action",
+      "name": "Cave ambush",
+      "start": {
+        "chapter": 13,
+        "clip": "019-01",
+        "paragraph": 19
+      },
+      "end": {
+        "chapter": 13,
+        "clip": "029-01",
+        "paragraph": 29
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "Start with the unnerving sounds in the cave, build toward the winged creatures' attack and carry through her escape."
+    },
+    {
+      "id": "A06",
+      "track": "action",
+      "name": "Qorl threatens the academy and takes off",
+      "start": {
+        "chapter": 18,
+        "clip": "029-01",
+        "paragraph": 16
+      },
+      "end": {
+        "chapter": 18,
+        "clip": "051-02",
+        "paragraph": 28
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "Begin when Qorl reveals his intention to attack the academy; sustain through the twins' pleas and his departure."
+    },
+    {
+      "id": "A07",
+      "track": "action",
+      "name": "Tenel Ka's nighttime chase",
+      "start": {
+        "chapter": 19,
+        "clip": "001-01",
+        "paragraph": 1
+      },
+      "end": {
+        "chapter": 19,
+        "clip": "012-05",
+        "paragraph": 12
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "The flying creatures pursue her through the jungle. Ease down as they leave her to pursue the woolamanders."
+    },
+    {
+      "id": "A08",
+      "track": "action",
+      "name": "Incoming TIE fighter / attack run",
+      "start": {
+        "chapter": 19,
+        "clip": "055-01",
+        "paragraph": 35
+      },
+      "end": {
+        "chapter": 20,
+        "clip": "033-02",
+        "paragraph": 33
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "Start with the approaching fighter while Tenel Ka races to the Falcon. Carry through Qorl's failed attack and retreat."
+    },
+    {
+      "id": "A09",
+      "track": "action",
+      "name": "Millennium Falcon pursuit",
+      "start": {
+        "chapter": 21,
+        "clip": "001-01",
+        "paragraph": 1
+      },
+      "end": {
+        "chapter": 21,
+        "clip": "090-03",
+        "paragraph": 46
+      },
+      "fade_in_seconds": 2.5,
+      "fade_out_seconds": 3.5,
+      "notes": "Start as Han accelerates into pursuit and sustain through the dogfight. Resolve when Qorl escapes into hyperspace."
+    }
+  ]
+}

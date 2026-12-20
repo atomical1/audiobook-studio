@@ -1,0 +1,84 @@
+"""Use module entry point python -m tests.ui_check [--browser]. Temporary projects only."""
+import os, sys, socket, subprocess, tempfile, time, urllib.request, shutil
+from pathlib import Path
+
+def browser(base):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(headless=True)
+        page = br.new_page(viewport={'width': 1440, 'height': 900})
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('dialog', lambda d: d.accept())
+        page.goto(base)
+
+        def click(k):
+            page.locator('[data-do="' + k + '"]').first.click()
+
+        def wait():
+            page.locator('#jobbox .badge').get_by_text('complete', exact=True).or_(page.locator('#jobbox .badge').filter(has_text='complete')).first.wait_for(timeout=45000)
+        click('existing')
+        wait()
+        click('nav:overview')
+        page.get_by_text('Needs review', exact=True).last.wait_for()
+        for i in (1, 2):
+            click('chapter:' + str(i))
+            page.locator('[data-clip="002-01"] p').click()
+            page.locator('[data-do^="approve:"]').first.click()
+            page.get_by_text('Take approved.', exact=False).wait_for()
+            click('nav:overview')
+        click('render')
+        wait()
+        click('nav:overview')
+        click('assemble')
+        wait()
+        click('nav:review')
+        page.wait_for_function('Number.isFinite(document.querySelector("#track")?.duration)')
+        page.fill('#seek', '0:02')
+        click('seek')
+        page.locator('#now').filter(has_text='002-01').wait_for()
+        click('play')
+        page.wait_for_function('document.querySelector("#track").currentTime>2.1')
+        click('nav:master')
+        page.locator('#mix button[type=submit]').click()
+        wait()
+        click('nav:master')
+        page.get_by_text('Audiobook.m4b', exact=True).wait_for()
+        for v in ('voices', 'generate', 'script', 'review', 'pace', 'settings', 'overview'):
+            click('nav:' + v)
+        assert not errors, errors
+        br.close()
+        print('Browser workflow passed')
+
+def main():
+    with tempfile.TemporaryDirectory() as path:
+        os.environ['STUDIO_ROOT'] = path
+        import store as s
+        from tests.fixtures import legacy
+        assert s.ROOT == Path(path)
+        legacy(s)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        base = f'http://127.0.0.1:{port}'
+        proc = subprocess.Popen([sys.executable, 'app.py'], env=dict(os.environ, STUDIO_PORT=str(port)))
+        try:
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            for _ in range(100):
+                try:
+                    with client.open(base + '/api/library') as r:
+                        assert r.status == 200
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError('Could not start API.')
+            if '--browser' in sys.argv:
+                browser(base)
+            else:
+                subprocess.run(['node', 'tests/ui_smoke.cjs', base], check=True, timeout=80)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+if __name__ == '__main__':
+    main()

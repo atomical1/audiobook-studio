@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.web-packages/
+.web-previous-*/
+.test-env/
+
+*:Zone.Identifier
+.env*
+.venv/
+.audiobook-studio/

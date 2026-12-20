@@ -1,0 +1,70 @@
+{
+  "title": "The Night Crossing",
+  "schema_version": 1,
+  "chapters": {
+    "1": {
+      "clips": [
+        {
+          "id": "001-01",
+          "text": "The fog lifted above the inlet.",
+          "source": "The fog lifted above the inlet.",
+          "role": "narrator",
+          "par": 1,
+          "gap": 0.15
+        },
+        {
+          "id": "002-01",
+          "text": "Are we there?",
+          "source": "Are we there?",
+          "role": "iris",
+          "par": 2,
+          "gap": 0.15
+        },
+        {
+          "id": "003-01",
+          "text": "she asked.",
+          "source": "she asked.",
+          "role": "narrator",
+          "par": 2,
+          "gap": 0.15
+        },
+        {
+          "id": "004-01",
+          "text": "Nearly.",
+          "source": "Nearly.",
+          "role": "rowan",
+          "par": 3,
+          "gap": 0.15
+        },
+        {
+          "id": "005-01",
+          "text": "…",
+          "source": "…",
+          "role": "narrator",
+          "par": 4,
+          "gap": 0.15
+        }
+      ]
+    },
+    "2": {
+      "clips": [
+        {
+          "id": "001-01",
+          "text": "Beyond the shore, the light returned.",
+          "source": "Beyond the shore, the light returned.",
+          "role": "narrator",
+          "par": 1,
+          "gap": 0.15
+        },
+        {
+          "id": "002-01",
+          "text": "Look!",
+          "source": "Look!",
+          "role": "iris",
+          "par": 2,
+          "gap": 0.15
+        }
+      ]
+    }
+  }
+}

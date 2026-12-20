@@ -1,0 +1,522 @@
+"""Audiobook Studio • local API and durable single-consumer queue."""
+import contextlib, threading, os, sys, subprocess, time, shutil, json, zipfile, io, fcntl, re, importlib.util
+from typing import Literal
+from pathlib import Path
+from fastapi import FastAPI, UploadFile, Form, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ConfigDict
+import store as s
+import soundtrack as sound
+import tempfile
+ACTIVE = ('queued', 'running', 'pausing', 'stopping')
+LOG = s.mkdir(s.HOME / 'logs')
+
+def recover():
+    s.execute("update jobs set state='interrupted',ended=?,error='Studio exited during this job. Resume after checking the log.' where state in ('running','pausing','stopping')", s.stamp())
+
+# Only the process holding server.lock may run this queue.
+def consume(stop):
+    while not stop.wait(0.35):
+        with s.db(True) as c:
+            row = c.execute("select id from jobs where state='queued' order by id limit 1").fetchone()
+            if not row:
+                continue
+            i = row[0]
+            c.execute("update jobs set state='running',started=?,ended=null,error='' where id=?", (s.stamp(), i))
+        try:
+            with s.safe(LOG / f'{i}.txt').open('ab') as log:
+                proc = subprocess.Popen([sys.executable, '-u', str(s.HERE / 'worker.py'), str(i)], stdout=log, stderr=subprocess.STDOUT, cwd=s.HERE, env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH' or not os.environ.get('STUDIO_WEB_DEPS')})
+                proc.wait()
+            error = f'Job process exited ({proc.returncode}). Check the log.'
+        except Exception as e:
+            error = str(e)
+        s.execute("update jobs set state='interrupted',ended=?,error=? where id=? and state in ('running','stopping','pausing')", s.stamp(), error, i)
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    s.init()
+    with s.safe(s.HOME / 'server.lock').open('a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        recover()
+        stop = threading.Event()
+        thread = threading.Thread(target=consume, args=(stop,), daemon=True)
+        thread.start()
+        yield
+        stop.set()
+        thread.join(2)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+@app.middleware('http')
+async def local(req: Request, call_next):
+    host = req.headers.get('host', '')
+    if not re.fullmatch('(127\\.0\\.0\\.1|localhost)(:\\d+)?', host) or req.headers.get('origin', 'http://' + host) != 'http://' + host or req.headers.get('sec-fetch-site', 'none') == 'cross-site' or (req.method == 'POST' and req.headers.get('x-studio') != 'local'):
+        return JSONResponse({'detail': 'Local access only'}, 403)
+    if int(req.headers.get('content-length', '0')) > 512 * 1024 * 1024:
+        return JSONResponse({'detail': 'File exceeds 512 MB'}, 413)
+    try:
+        res = await call_next(req)
+    except (ValueError, KeyError, AttributeError, TypeError, IndexError, OSError, zipfile.BadZipFile, s.ET.ParseError, s.wave.Error, subprocess.SubprocessError) as e:
+        return JSONResponse({'detail': str(e) or 'Invalid file or option'}, 400)
+    res.headers['X-Content-Type-Options'] = 'nosniff'
+    res.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+    res.headers['Cache-Control'] = 'no-store'
+    return res
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+class Job(Model):
+    kind: Literal['scan', 'render', 'benchmark', 'design', 'clone', 'partial', 'assemble', 'preview', 'master']
+    chapters: list[int] = []
+    ids: list[str] = []
+    batch: Literal[0, 1, 2, 4, 8] = 8
+    name: str = Field('Audition', max_length=90)
+    prompt: str = Field('', max_length=4000)
+    text: str = Field('', max_length=2500)
+    count: Literal[3, 4, 5] = 3
+    voice: str = ''
+    format: Literal['wav', 'm4b', 'mp3'] = 'm4b'
+    music: str = ''
+    action: str = ''
+    cues: str = ''
+    headings: bool = False
+    dry: bool = False
+    placed: bool = True
+    loop: bool = True
+    level: float = Field(-30, ge=-45, le=-20)
+    action_level: float = Field(-30, ge=-45, le=-20)
+    speech: float = Field(-18, ge=-30, le=-12)
+    threshold: float = Field(0.09, ge=0.001, le=1)
+    attack: float = Field(65, ge=1, le=1000)
+    release: float = Field(700, ge=20, le=4000)
+    ratio: float = Field(2, ge=1, le=10)
+    gap: float = Field(2, ge=0, le=15)
+    offset: float = Field(0, ge=0, le=86400)
+    start: float = Field(0, ge=0, le=86400)
+    length: float = Field(90, ge=1, le=600)
+
+class Edit(Model):
+    rev: int
+    chapter: int
+    op: Literal['edit', 'merge', 'split', 'review', 'cast', 'rule', 'gap', 'pace', 'settings', 'flag', 'append', 'restore']
+    data: dict
+
+class Approve(Model):
+    take: int
+    chapter: int
+    mode: Literal['listener', 'alias'] = 'listener'
+
+def busy(pid):
+    return bool(s.query("select id from jobs where p=? and state in ('queued','running','pausing','stopping')", pid))
+
+@app.post('/api/books/{pid}/jobs')
+def enqueue(pid: str, j: Job):
+    b = s.load(pid)
+    opts = j.model_dump()
+    if j.kind == 'render' and (not j.ids) and (j.batch == 0) and (b['attention'] != 'sdpa'):
+        raise ValueError('Auto benchmark requires SDPA.')
+    if j.kind not in ('scan', 'design', 'clone') and (not j.chapters):
+        raise ValueError('Select chapters first.')
+    if j.kind == 'preview' and len(j.chapters) != 1:
+        raise ValueError('Select one preview chapter.')
+    if j.action and (not j.music):
+        raise ValueError('Select the normal track too.')
+    if set(map(str, j.chapters)) - set(b['chapters']):
+        raise ValueError('Unknown chapter.')
+    opts['chapters'] = [int(n) for n in b['chapters'] if int(n) in j.chapters]
+    if j.ids and (len(j.chapters) != 1 or set(j.ids) - {x['id'] for x in s.clips(b, j.chapters[0])}):
+        raise ValueError('Invalid selection.')
+    if j.kind == 'scan' and busy(pid) or s.query("select id from jobs where p=? and kind='scan' and state in ('queued','running')", pid):
+        raise ValueError('Wait for the active scan or production job.')
+    i = s.execute("insert into jobs(p,rev,kind,state,opts,stats,created,error) values(?,?,?,'queued',?,'{}',?,'')", pid, b['rev'], j.kind, s.dumps(opts), s.stamp())
+    return dict(id=i)
+
+@app.post('/api/jobs/{i}/{action}')
+def control(i: int, action: Literal['pause', 'cancel', 'resume']):
+    with s.db(True) as c:
+        j = c.execute('select * from jobs where id=?', (i,)).fetchone()
+        if not j:
+            raise ValueError('Unknown job')
+        old = j['state']
+        if action == 'resume' and old in ('paused', 'cancelled', 'interrupted', 'failed', 'review'):
+            if j['rev'] != c.execute('select rev from projects where id=?', (j['p'],)).fetchone()[0]:
+                raise ValueError('The book changed. Start a new job from the current version.')
+            if old == 'review':
+                c.execute("update jobs set stats='{}' where id=?", (i,))
+            state = 'queued'
+        elif action == 'pause' and old in ('queued', 'running'):
+            state = 'paused' if old == 'queued' else 'pausing'
+        elif action == 'cancel' and old in (*ACTIVE, 'paused'):
+            state = 'cancelled' if old in ('paused', 'queued') else 'stopping'
+        else:
+            raise ValueError('This job has already changed state.')
+        c.execute('update jobs set state=?,ended=?,error=? where id=?', (state, s.stamp() if state in ('cancelled', 'paused') else None, '', i))
+    return dict(state=state)
+
+@app.get('/api/jobs/{i}/log')
+def logs(i: int):
+    f = s.safe(LOG / f'{i}.txt')
+    if not f.exists():
+        return ''
+    with f.open('rb') as fp:
+        fp.seek(max(0, f.stat().st_size - 16000))
+        return fp.read().decode(errors='replace')
+
+@app.get('/api/jobs')
+def jobs():
+    out = s.query('select j.*,p.title from jobs j join projects p on j.p=p.id order by j.id desc')
+    for j in out:
+        j['opts'] = json.loads(j['opts'])
+        stats = j['stats'] = json.loads(j['stats'])
+        stats.pop('finished', None)
+        if j['state'] in ('running', 'pausing', 'stopping'):
+            stats['elapsed'] = max(stats.get('elapsed', 0), s.stamp() - j['started'])
+    return out
+
+@app.get('/api/system')
+def system():
+    try:
+        gpu = s.run('nvidia-smi', '--query-gpu=name,utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits', '-i', '0', timeout=3).decode().strip().split(', ')
+        gpu = dict(name=gpu[0], usage=int(gpu[1]), used=int(gpu[2]), total=int(gpu[3]))
+    except Exception:
+        gpu = None
+    return dict(root=str(s.ROOT), free=shutil.disk_usage(s.HOME).free, ram=os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE'), cpu=os.cpu_count(), gpu=gpu, python=sys.version.split()[0], tools={k: bool(shutil.which(k)) for k in ('ffmpeg', 'ffprobe', 'sox')}, modules={k: bool(importlib.util.find_spec(k)) for k in ['torch', 'transformers', 'qwen_tts', 'flash_attn', 'soundfile']})
+
+def shelf():
+    folder=s.safe('books')
+    imported={x['path'] for x in s.query("select path from assets where kind='source'")}
+    for path in sorted(folder.glob('*/*')):
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        if path.suffix.lower()!='.epub' and path.name!='script.json':
+            continue
+        if s.rel(path) in imported:
+            continue
+        yield dict(key=s.digest(s.rel(path))[:24],name=path.parent.name,file=path.name)
+
+@app.post('/api/shelf/{key}')
+def import_folder(key: str):
+    item=next((v for v in shelf() if v['key']==key),None)
+    if not item:
+        raise ValueError('Refresh Library to see available books.')
+    folder=s.safe(Path('books')/item['name'])
+    path=s.safe(folder/item['file'])
+    epub=path.suffix.lower()=='.epub'
+    data=s.epub(path) if epub else s.read(path)
+    b=s.create(data,title=data.get('title') or item['name'],inferred=epub)
+    s.asset(b['id'],'source',path)
+    return dict(id=b['id'])
+
+@app.get('/api/pronunciations')
+def dictionary():
+    pairs=set()
+    for row in s.query('select data from projects'):
+        pairs.update(tuple(v) for v in json.loads(row['data']).get('rules',[]))
+    return sorted(pairs)
+
+@app.get('/api/books/{pid}/health')
+def health(pid:str):
+    b=s.load(pid)
+    missing=[]
+    used=set()
+    inactive=set()
+    def count(path):
+        return path.stat().st_size if path.is_file() else 0
+    for v in s.roles(b):
+        try:
+            s.voice(b['cast'][v])
+        except (KeyError,ValueError,OSError):
+            missing.append('Voice • '+v)
+    status=s.status(b)
+    for n,rows in status.items():
+        absent=[x['id'] for x in rows if not x['take']]
+        if absent:
+            missing.append(f'Chapter {n} • {len(absent)} missing or unverified, starting at {absent[0]}')
+        used.update(x['path'] for x in rows if x['take'])
+    for group in b.get('soundtrack',{}).values():
+        for cue in group:
+            if not cue['muted']:
+                try:
+                    sound.check_source(pid,cue)
+                except (ValueError,OSError,s.subprocess.SubprocessError):
+                    missing.append('Check sound • '+cue['name'])
+    for x in s.query('select path from takes where p=?',pid):
+        if x['path'] not in used:
+            inactive.add(x['path'])
+    if pid=='existing' and not s.PLAN.is_file():
+        missing.append('Missing original voice plan')
+    for a in s.query("select path,name from assets where p=? and kind in ('source','assembly','master','heading','cover')",pid):
+        if not s.safe(a['path']).is_file():
+            missing.append('Missing file • '+a['name'])
+    return dict(issues=missing,current=sum(count(s.safe(p)) for p in used),
+                other=sum(count(s.safe(p)) for p in inactive),
+                cache=sum(count(sound.guide(pid,n)) for n in status))
+
+@app.post('/api/books/{pid}/clear-listening')
+def clear_listening(pid:str):
+    b=s.load(pid)
+    for n in b['chapters']:
+        p=sound.guide(b['id'],n)
+        if p.is_file() and not p.is_symlink():
+            p.unlink()
+    return True
+
+@app.get('/api/library')
+def library():
+    return dict(shelf=list(shelf()),books=s.query('select id,title,rev from projects order by rowid desc'), root=str(s.ROOT), existing=s.PLAN.is_file(), defaults=s.GAPS, explorer=bool(shutil.which('explorer.exe')))
+
+@app.post('/api/folders/{name}')
+def open_folder(name: Literal['voices','output','scripts','music','sound_effects','books']):
+    explorer = shutil.which('explorer.exe')
+    if not explorer:
+        raise ValueError('Windows Explorer is unavailable. Copy the folder path instead.')
+    folder = s.mkdir(s.safe(name))
+    # A fixed Explorer invocation with a local working directory, never a shell.
+    subprocess.Popen([explorer, '.'], cwd=folder, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+@app.post('/api/existing')
+def existing():
+    if not s.PLAN.is_file():
+        raise ValueError('The full voice plan was not found in the configured root.')
+    b = s.create(s.read(s.PLAN), legacy=True)
+    enqueue(b['id'], Job(kind='scan'))
+    return {'id': b['id']}
+
+def upload(f, allowed):
+    suffix = Path(f.filename or '').suffix.lower()
+    if suffix not in allowed:
+        raise ValueError('Expected ' + ', '.join(sorted(allowed)))
+    folder = s.mkdir(s.HOME / 'imports' / s.uid())
+    p = folder / ('original' + suffix)
+    with p.open('xb') as out:
+        shutil.copyfileobj(f.file, out)
+    return p
+
+@app.post('/api/import')
+def import_book(file: UploadFile | None=None, title: str=Form(''), text: str=Form('')):
+    if file:
+        path = upload(file, {'.json', '.epub'})
+        plan = s.epub(path) if path.suffix == '.epub' else s.read(path)
+        b = s.create(plan, title, inferred=path.suffix == '.epub')
+        s.asset(b['id'], 'source', path, Path(file.filename).name)
+    else:
+        pars = [x.strip() for x in text.splitlines() if x.strip()]
+        if not pars:
+            raise ValueError('Choose an EPUB or JSON, or paste chapter text.')
+        b = s.create(dict(chapters={'1': s.chapter(pars)}, schema_version=1), title, inferred=True)
+    return {'id': b['id']}
+
+@app.get('/api/books/{pid}')
+def dashboard(pid: str):
+    b = s.load(pid)
+    rs = s.status(b)
+    chapters = []
+    for n, xs in rs.items():
+        complete = sum((bool(x['take']) for x in xs))
+        bad = sum((x['status'] == 'review' or bool(x['flag']) or x['replacement_failed'] for x in xs))
+        chapters.append(dict(n=int(n), name=str(b['chapters'][n].get('name') or ''), total=len(xs), done=complete, bad=bad, inferred=sum((x['inferred'] for x in xs)), bytes=sum((s.safe(x['path']).stat().st_size for x in xs if x['take'])), estimated=sum((len(x['text'].split()) * 19200 for x in xs if not x['take']))))
+    b['roles'] = s.roles(b)
+    b['chapters'] = chapters
+    b.pop('reviewed')
+    b['assets'] = [dict(x, meta={k: v for k, v in x['meta'].items() if k != 'markers'}) for x in s.assets(pid)]
+    b['history'] = s.query('select rev,at,note from history where p=? order by rev desc', pid)
+    b['voices'] = s.voices()
+    return b
+
+@app.get('/api/books/{pid}/plan')
+def plan(pid: str):
+    b = s.load(pid)
+    return Response(s.dumps(dict(title=b['title'], schema_version=1, chapters=b['chapters'])), media_type='application/json', headers={'Content-Disposition': 'attachment; filename="Voice_Script.json"'})
+
+@app.get('/api/books/{pid}/chapters/{n}')
+def getchapter(pid: str, n: int):
+    return s.status(s.load(pid), n)[str(n)]
+
+@app.get('/api/books/{pid}/takes/{n}/{ident}')
+def takes(pid: str, n: int, ident: str):
+    b = s.load(pid)
+    x = next((x for x in s.clips(b, n) if x['id'] == ident), None)
+    if not x:
+        raise ValueError('Unknown clip')
+    key = s.speechkey(b, n, x, s.vhash(b))
+    rows = s.query('select * from takes where p=? and ch=? and clip=? order by id desc', pid, n, ident)
+    for t in rows:
+        t['valid'] = s.valid(t)
+        t['current'] = t['key'] == key
+        t['meta'] = json.loads(t['meta'])
+        t['history'] = s.query('select at,how from approvals where take=? order by at desc', t['id'])
+        if t['valid']:
+            t['seconds'] = len(s.book.read_pcm(s.safe(t['path']))) / 48000
+            t['alias'] = t['meta'].get('reason') in ('transcript mismatch', 'word count mismatch') and s.alias_ok(x, t['meta'].get('heard', ''), t['seconds'])
+    return rows
+
+@app.post('/api/books/{pid}/approve')
+def approve(pid: str, a: Approve):
+    if busy(pid):
+        raise ValueError('Finish the active job before choosing a take.')
+    b = s.load(pid)
+    if a.mode == 'alias':
+        t = s.one('select * from takes where id=? and p=?', a.take, pid)
+        if not any((x['id'] == a.take and x.get('alias') for x in takes(pid, a.chapter, t['clip']))):
+            raise ValueError('Transcript or duration differs.')
+    s.approval(b, a.chapter, a.take, a.mode)
+    return True
+
+@app.post('/api/books/{pid}/edit')
+def edit(pid: str, e: Edit):
+    b = s.load(pid)
+    if b['rev'] != e.rev:
+        raise ValueError('This book changed in another window. Refresh before editing.')
+    return s.edit(b, e.chapter, e.op, e.data)['rev']
+
+@app.post('/api/voice')
+def reference(file: UploadFile | None=None, name: str=Form(...), script: str=Form(...), start: float=Form(0), end: float=Form(0), parent: str=Form('')):
+    if start < 0 or (end and (end <= start or end - start > 29)):
+        raise ValueError('Check the trim range.')
+    if file:
+        source = upload(file, s.AUDIO)
+    elif parent:
+        source = Path(s.voice(parent)[0])
+    else:
+        raise ValueError('Choose a reference recording.')
+    d = s.reference_dir(name.strip()[:90] or 'Reference')
+    wav = d / 'reference.wav'
+    s.convert(source, '-vn', '-ss', str(start), '-t', str(end - start if end else 30), '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', wav)
+    (d / 'reference.txt').write_text(script.strip() + '\n')
+    return s.addvoice(name.strip()[:90] or 'Reference', wav, script.strip(), source=s.rel(source), parent=parent)
+
+@app.get('/api/voices/{v}/export')
+def exportvoice(v: str):
+    f, t = s.voice(v)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as z:
+        z.write(f, 'reference.wav')
+        z.writestr('reference.txt', t + '\n')
+    return Response(out.getvalue(), media_type='application/zip', headers={'Content-Disposition': 'attachment; filename="reference.zip"'})
+
+@app.post('/api/books/{pid}/upload/{kind}')
+def uploadmedia(pid: str, kind: Literal['cover', 'music', 'sfx', 'cues'], file: UploadFile):
+    b = s.load(pid)
+    if kind in sound.SOURCES:
+        name=Path(file.filename or 'audio').name
+        suffix=Path(name).suffix.lower()
+        if suffix not in s.AUDIO:
+            raise ValueError('Choose a supported audio file.')
+        folder=s.mkdir(s.safe(sound.SOURCES[kind]))
+        stem=re.sub(r'[^A-Za-z0-9 _.-]+','_',Path(name).stem).strip('. ')[:100] or 'sound'
+        with tempfile.TemporaryDirectory(dir=folder) as td:
+            tmp=Path(td)/('upload'+suffix)
+            with tmp.open('xb') as output:
+                shutil.copyfileobj(file.file,output)
+            info=sound.describe(tmp)
+            s.convert(tmp,'-t','1','-map','0:a:0','-f','null','-')
+            f=s.safe(folder/(stem+suffix))
+            if f.exists():
+                f=s.safe(folder/(stem+'-'+s.uid()[:8]+suffix))
+            os.link(tmp,f)
+        return s.asset(pid,kind,f,f.name,**info)
+    f = upload(file, {'cover': {'.jpg', '.jpeg', '.png'}, 'cues': {'.json'}}[kind])
+    if kind == 'cues':
+        data = s.read(f)
+        if data.get('schema_version') != 1 or not data.get('cues'):
+            raise ValueError('Expected a v1 music cue map.')
+        for x in data['cues']:
+            for k in ('start', 'end'):
+                if x[k]['clip'] not in {i['id'] for i in s.clips(b, int(x[k]['chapter']))}:
+                    raise ValueError('Missing cue clip.')
+    if kind == 'cover':
+        jpg = f.parent / 'cover.jpg'
+        s.convert(f, '-frames:v', '1', '-vf', 'scale=1200:1200:force_original_aspect_ratio=decrease', jpg)
+        f = jpg
+    aid = s.asset(pid, kind, f, Path(file.filename).name)
+    if kind == 'cover':
+        b['cover'] = aid
+        s.save(b, 'Cover artwork')
+    return aid
+
+
+class Placement(Model):
+    id: str = Field(pattern=r'^[a-f0-9]{8,40}$')
+    asset: str = Field(pattern=r'^[a-f0-9]{24}$')
+    kind: Literal['music','sfx']
+    clip: str = Field(max_length=40)
+    name: str = Field(min_length=1,max_length=180)
+    sha: str = Field(pattern=r'^[a-f0-9]{64}$')
+    shift: float = Field(ge=0,le=86400)
+    duration: float = Field(ge=.001,le=86400)
+    trim: float = Field(ge=0,le=86400)
+    gain: float = Field(ge=-60,le=0)
+    fade_in: float = Field(ge=0,le=86400)
+    fade_out: float = Field(ge=0,le=86400)
+    muted: bool
+    loop: bool
+    duck: bool
+
+class Score(Model):
+    rev: int
+    cues: list[Placement] = Field(max_length=2000)
+
+@app.post('/api/books/{pid}/sounds')
+def sounds(pid: str):
+    return sound.catalog(s.load(pid)['id'])
+
+@app.post('/api/books/{pid}/sound/{n}')
+def timeline(pid: str,n: int):
+    b=s.load(pid)
+    return dict(rev=b['rev'],cues=b.get('soundtrack',{}).get(str(n),[]),**sound.timeline(b,n))
+
+@app.get('/api/books/{pid}/listen/{n}')
+def listen(pid: str,n: int):
+    b=s.load(pid)
+    s.clips(b,n)
+    return FileResponse(sound.guide(b['id'],n),media_type='audio/wav')
+
+@app.post('/api/books/{pid}/sound/{n}/save')
+def save_audio(pid:str,n:int,payload:Score):
+    b=s.load(pid)
+    if b['rev']!=payload.rev:
+        raise ValueError('This book changed. Reopen the sound editor before saving.')
+    ids={x['id'] for x in s.clips(b,n)}
+    cues=[a.model_dump() for a in payload.cues]
+    if len(set(c['id'] for c in cues))!=len(cues):
+        raise ValueError('Duplicate cue IDs.')
+    for c in cues:
+        if c['clip'] not in ids:
+            raise ValueError('Choose an existing speech clip.')
+        if not c['muted']:
+            sound.check_source(pid,c)
+    b.setdefault('soundtrack',{})[str(n)]=cues
+    return dict(rev=s.save(b,'Music & SFX • chapter '+str(n))['rev'])
+
+@app.get('/api/assets/{aid}')
+def details(aid: str):
+    row = s.one("select meta from assets where id=? and kind='assembly'", aid)
+    data = json.loads(row['meta'])
+    data['colors'] = s.speaker_colors(m['role'] for m in data['markers'])
+    return data
+
+@app.get('/media/{kind}/{ident}')
+def media(kind: Literal['voice', 'take', 'asset'], ident: str, download: bool=False):
+    if kind == 'voice':
+        path = Path(s.voice(ident)[0])
+    elif kind == 'take':
+        t = s.one('select * from takes where id=?', int(ident))
+        if not s.valid(t):
+            raise ValueError('Audio unavailable or changed.')
+        path = s.safe(t['path'])
+    else:
+        path = s.safe(s.one('select path from assets where id=?', ident)['path'])
+    if path.suffix.lower() not in s.AUDIO | {'.jpg', '.m4b', '.json', '.epub'}:
+        raise ValueError('Unrecognized artifact.')
+    return FileResponse(path, filename=path.name if download else None, media_type={'.m4b': 'audio/mp4', '.m4a': 'audio/mp4', '.wav': 'audio/wav'}.get(path.suffix.lower()))
+
+@app.get('/')
+def home():
+    return FileResponse(s.HERE / 'web/index.html')
+app.mount('/web', StaticFiles(directory=s.HERE / 'web'))
+if __name__ == '__main__':
+    import uvicorn
+    uvicorn.run(app, host='127.0.0.1', port=int(os.environ.get('STUDIO_PORT', 8765)), access_log=False)

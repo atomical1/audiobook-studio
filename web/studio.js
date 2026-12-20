@@ -1,0 +1,547 @@
+'use strict'
+const $=q=>document.querySelector(q), $$=q=>[...document.querySelectorAll(q)]
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const icon=(k,cl='')=>`<svg aria-hidden="true" class="${cl}" viewBox="0 0 24 24">${icons[k]||''}</svg>`
+const btn=(id,txt,ic='',cl='',extra='')=>`<button type="button" data-do="${esc(id)}" class="${cl}" ${extra}>${ic?icon(ic):''}${txt}</button>`
+const ib=(id,ic,label)=>btn(id,'',ic,'icon',`title="${esc(label)}" aria-label="${esc(label)}"`)
+const sub=(txt,ic='Check')=>`<button class="primary" type="submit">${icon(ic)}${txt}</button>`
+const opts=(xs,val)=>xs.map(([v,k])=>`<option value="${esc(v)}" ${String(v)===String(val)?'selected':''}>${esc(k)}</option>`).join('')
+const num=(k,title,v,min,max,step=1)=>`<label>${title}<input type="number" name="${k}" required value="${v}" min="${min}" max="${max}" step="${step}"></label>`
+const fld=(k,title,v='',required=false)=>`<label>${title}<input name="${k}" value="${esc(v)}" ${required?'required':''}></label>`
+const area=(k,title,v='',r=3,required=true)=>`<label>${title}<textarea name="${k}" rows="${r}" ${required?'required':''}>${esc(v)}</textarea></label>`
+const check=(k,title,c=false)=>`<label class="check"><input name="${k}" type="checkbox" ${c?'checked':''}>${title}</label>`
+const sel=(k,title,xs,val)=>`<label>${title}<select name="${k}">${opts(xs,val)}</select></label>`
+const badge=(txt,c='muted')=>`<span class="badge ${c}"><i class="dot"></i>${esc(txt)}</span>`
+const bar=n=>`<div class="bar"><span style="width:${Math.min(n,100)}%"></span></div>`
+const title=(t,info='',controls='')=>`<div class="between title"><div><h1>${t}</h1>${info?`<p>${info}</p>`:''}</div><div class="actions">${controls}</div></div>`
+const head=(t,c='')=>`<div class="between head"><h3>${t}</h3><div class="actions">${c}</div></div>`
+const empty=(ic,t,p='',c='')=>`<div class="empty">${icon(ic)}<h3>${t}</h3>${p?`<p>${p}</p>`:''}${c}</div>`
+const stamp=t=>new Date(t*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+const size=n=>n>1073741824?(n/1073741824).toFixed(1)+' GB':n>1048576?(n/1048576).toFixed(1)+' MB':Math.ceil(n/1024)+' KB'
+const pad=n=>String(n).padStart(2,'0')
+const clock=t=>!Number.isFinite(t)?'—':(t>=3600?Math.floor(t/3600)+':':'')+pad(Math.floor(t/60)%60)+':'+pad(Math.floor(t%60))
+const sec=t=>String(t).split(':').reduce((a,x)=>60*a+Number(x),0)
+const url=(kind,id)=>'/media/'+kind+'/'+id
+const player=(kind,id)=>`<audio controls preload="none" src="${url(kind,id)}"></audio>`
+const download=(kind,id)=>`<a class="btn small" href="${url(kind,id)}?download=true" download>${icon('Download')}Save</a>`
+const pages={library:['Library','Library'],overview:['Overview','LayoutDashboard'],script:['Script','FileText'],voices:['Voice Studio','MicVocal'],generate:['Generation','AudioLines'],review:['Audio review','Headphones'],pace:['Pacing','SlidersHorizontal'],sound:['Music & SFX','Music'],master:['Mastering','Disc3'],settings:['Settings','Settings']}
+let lib,b,sys,jobs=[],view='library',ch=1,rows=[],cid,selection=new Set(),chosen=new Set(),voiceId,roleId,filter='',search='',speaker='',currentJob,marks=[],activeAsset,seq=0,toastTime,renderedJobState='',audioList=[],localVoice,batch=8
+const bookUrl=()=>'/api/books/'+b.id, assets=k=>b.assets.filter(x=>x.kind===k), chapters=()=>b.chapters.map(x=>x.n)
+const live=j=>['running','pausing','stopping','queued'].includes(j.state)
+const busy=()=>jobs.find(j=>j.p===b?.id&&live(j))
+const counts=xs=>xs.reduce((a,c)=>{for(let k in a)a[k]+=c[k];return a},{total:0,done:0,bad:0,inferred:0,estimated:0,bytes:0})
+function notify(msg,error=false){
+ const t=$('#toast');t.textContent=msg;t.className=error?'error':'';t.hidden=false;clearTimeout(toastTime);toastTime=setTimeout(()=>t.hidden=true,error?8500:3700)
+}
+function fail(e){
+ if($('#modal').open&&$('#modal .errors')){$('#modal .errors').textContent=e.message;return}
+ notify(e.message||String(e),true)
+}
+async function api(path,data){
+ const opts=data===undefined?{}:{method:'POST',headers:{'x-studio':'local'},body:data}
+ if(data!==undefined&&!(data instanceof FormData)){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(data)}
+ let r=await fetch(path,opts)
+ if(!r.ok){const j=await r.json().catch(()=>({}));throw Error(typeof j.detail==='string'?j.detail:j.detail?.[0]?.msg||'Request failed • '+r.status)}
+ return r.json()
+}
+function modal(t,body){
+ const d=$('#modal');d.innerHTML=head(t,ib('close','X','Close'))+`<div class="pad stack">${body}<p class="danger errors"></p></div>`
+ if(!d.open)d.showModal()
+}
+function navigation(){
+ const nav=names=>`<nav>${names.map(x=>btn('nav:'+x,pages[x][0],pages[x][1],view===x?'active':'')).join('')}</nav>`
+ $('#rail').innerHTML=`<div class="brand"><i>${icon('AudioLines')}</i>Audiobook Studio</div>
+ ${b?btn('switch',`<span class="name">${esc(b.title)}</span>${icon('ChevronsUpDown')}`,'BookOpen','switch'):''}
+ <div class="navtitle">Workspace</div>${nav(b?['library','overview','script','voices']:['library'])}
+ ${b?`<div class="navtitle">Production</div>${nav(['generate','review','pace','sound','master'])}`:''}
+ <div class="foot">${b?nav(['settings']):''}<div class="device" id="device"></div></div>`
+ $('#top').innerHTML=`<div class="row">${ib('menu','ListOrdered','Navigation').replace('class="icon"','class="icon mobile"')}${icon(pages[view][1])} <strong>${pages[view][0]}</strong>${view!=='library'?`<span class="muted hide">${icon('ChevronRight')}</span><span class="muted clip hide limit">${esc(b.title)}</span>`:''}</div>
+ <div class="row"><span id="queue"></span>${ib('theme',document.documentElement.classList.contains('light')?'Moon':'Sun','Switch appearance')}${view==='library'?btn('import','New project','Plus','primary'):ib('folder','FolderOpen','Project folders')}</div>`
+ telemetry()
+}
+function telemetry(){
+ if(!$('#device'))return
+ $('#device').innerHTML=`<div class="row"><span class="dot teal"></span><b>Local studio · 1.2</b></div>${sys?`<small>${esc(sys.gpu?sys.gpu.name.replace('NVIDIA GeForce ','')+' • '+sys.gpu.usage+'%':'GPU data unavailable')}</small>${sys.gpu?bar(sys.gpu.used*100/sys.gpu.total)+`<small>${(sys.gpu.used/1024).toFixed(1)} / ${Math.round(sys.gpu.total/1024)} GB VRAM</small>`:''}<small>${size(sys.free)} free on disk</small>`:''}`
+ const q=jobs.filter(live)
+ $('#queue').innerHTML=b?btn('nav:generate',q.length?`${q.length} active / queued`:'Job queue','ListMusic','ghost small'):''
+}
+async function openBook(id,to='overview'){
+ if(view==='sound'&&!leaveDesk())return
+ b=await api('/api/books/'+id);localStorage.book=id;ch=b.chapters[0].n;cid=roleId=voiceId=activeAsset=currentJob=null;selection=new Set(chapters());chosen.clear();search=filter=speaker=''
+ await go(to)
+}
+async function refresh(){
+ lib=await api('/api/library')
+ if(b)b=await api(bookUrl())
+ jobs=await api('/api/jobs')
+}
+async function go(v,reset=true){
+ if(view==="sound"&&!leaveDesk())return
+ const token=++seq;if(localVoice)localVoice.pause();audioList=[]
+ if(!b)v='library'
+ view=v;navigation();if(reset)window.scrollTo(0,0)
+ $('#rail').classList.remove('show')
+ if(['script','review','pace'].includes(view)){
+   const data=await api(bookUrl()+'/chapters/'+ch)
+   if(token!==seq)return
+   rows=data;if(!rows.some(x=>x.id===cid))cid=rows[0].id
+ }
+ $('#page').innerHTML=({library,overview,script:editor,review:editor,voices,generate,pace,sound:soundPage,master,settings})[view]()
+ if(v==='overview'||v==='generate')renderChapters()
+ if(v==='review'||v==='script'){drawRows();await inspectClip()}
+ if(v==='review'||v==='pace')await wirePlayer()
+ if(v==='sound')await openDesk()
+ if(v==='voices')drawWaves()
+ if(v==='generate')updateJobs()
+}
+function library(){
+ return `<div class="hero"><div class="stack"><div class="eyebrow">Audiobook Studio</div><h1>${lib.books.length?'Your library':'Start your first audiobook'}</h1><p>${lib.books.length?lib.books.length+' local project'+(lib.books.length>1?'s':''):'Open your existing recordings, import a book, or start with a chapter of text.'}</p>
+ <div class="actions">${lib.existing&&!lib.books.some(x=>x.id==='existing')?btn('existing','Import existing project','FolderOpen','primary'):btn('import','Import book','Upload','primary')}${lib.books.length?'':btn('newtext','Paste text','FileText','ghost')}</div></div></div>
+ ${lib.shelf?.length?`<div class="between section"><h2>Found in books/</h2></div><div class="grid">${lib.shelf.map(item=>`<div class="card pad stack"><h3>${esc(item.name)}</h3><small>${esc(item.file)}</small>${btn('shelf:'+item.key,'Import','BookOpen')}</div>`).join('')}</div>`:''}
+ <div class="between section"><h2>Projects</h2>${btn('folder','Project folders','FolderOpen','ghost')}</div>
+ ${lib.books.length?`<div class="grid">${lib.books.map(x=>`<div class="card pad stack"><div class="between"><div class="pill">${icon('BookOpen')}</div>${x.id==='existing'?badge('Linked project','teal'):''}</div><h2>${esc(x.title)}</h2>${btn('open:'+x.id,'Open project','ArrowRight')}</div>`).join('')}</div>`:
+ `<div class="two"><div class="card pad stack"><div class="pill">${icon('BookMarked')}</div><h2>Import a manuscript</h2><p>Choose an EPUB or a speaker-tagged JSON plan.</p>${btn('import','Choose a file','Upload')}</div>
+ <div class="card pad stack"><div class="pill">${icon('HardDrive')}</div><h2>Existing recordings</h2><p>${lib.existing?'Your project is available in the configured folder.':'No full voice plan detected in this folder.'}</p><code>${esc(lib.root)}</code>${lib.existing?btn('existing','Index local recordings','ScanLine'):btn('recheck','Check again','RefreshCw')}</div></div>`}`
+}
+function stateOf(x){
+ const j=jobs.find(j=>live(j)&&j.kind==='render'&&j.p===b.id&&j.opts.chapters.includes(x.n)&&(!j.stats.chapter||j.stats.chapter<=x.n))
+ if(j)return j.stats.chapter===x.n?'Rendering':'Queued'
+ return x.bad||x.inferred?'Needs review':x.done===x.total?'Complete':x.done?'In progress':'Not started'
+}
+function labelState(t){return badge(t,({'Complete':'teal','Needs review':'warn','Rendering':'blue','In progress':'blue','Queued':'blue'})[t])}
+function overview(){
+ let c=counts(b.chapters),pct=c.done*100/c.total,last=b.assets.find(x=>['master','preview','assembly'].includes(x.kind))
+ return `<div class="stack loose"><div class="hero">${b.cover?`<img src="${url('asset',b.cover)}" alt="">`:''}<div class="stack">
+ <div class="eyebrow">${esc(b.series||'Current project')}</div><h1>${esc(b.title)}</h1>
+ <div class="meta row"><span>${icon('BookOpen')} ${b.chapters.length} chapters</span><span>${icon('MicVocal')} ${Object.values(b.cast).filter(id=>b.voices.some(x=>x.available&&x.id===id)).length} voices</span>${b.author?`<span>${esc(b.author)}</span>`:''}</div>
+ <div class="meter"><div class="between"><span>${c.done.toLocaleString()} of ${c.total.toLocaleString()} clips verified</span><b>${+pct.toFixed(1)}%</b></div>${bar(pct)}</div></div></div>
+ ${busy()?`<div class="notice between">${esc(busy().stats.phase||'Job queued')} ${btn('nav:generate','View progress','ArrowRight','small')}</div>`:''}
+ ${b.skipped?.length?`<div class="notice">${b.skipped.length} spine entries had no readable text. Check the source before production.</div>`:''}
+ <div class="card stats">${[['CircleCheck','Complete chapters',b.chapters.filter(x=>stateOf(x)==='Complete').length+' / '+b.chapters.length],['CircleAlert','Clips to review',c.bad+c.inferred],['AudioLines','Remaining clips',c.total-c.done],['HardDrive','Est. new audio',size(c.estimated)]].map(([ic,label,val])=>`<div><div class="row">${icon(ic)}${label}</div><div class="stat">${val}</div></div>`).join('')}</div>
+ ${production()}${last?`<div class="card">${head('Last output')}${output(last)}</div>`:''}</div>`
+}
+function production(){
+ return `<section class="card">${head('Chapters',`<select id="scope" aria-label="Status filter">${opts(['All chapters','Needs review','Not started','In progress','Complete','Queued','Rendering'].map(t=>[t,t]))}</select>${view==='overview'?btn('append','','Plus','icon','title="Add a chapter" aria-label="Add a chapter"'):''}`)}
+ <div class="scroll table"><table><thead><tr><th><input type="checkbox" aria-label="Select all visible" id="all"></th><th>Chapter</th><th>Status</th><th>Verified clips</th><th>Progress</th><th class="right">Open</th></tr></thead><tbody id="chapterRows"></tbody></table></div>
+ <div class="between pad wrap"><div class="row"><strong id="selected"></strong>${btn('selectAll','All','CheckCheck','ghost small')}${btn('clear','Clear','','ghost small')}</div><div class="actions">${btn('assemble','Assemble','Layers3')}${btn('render','Generate selected','Play','primary')}</div></div></section>`
+}
+function visible(){return b.chapters.filter(x=>$('#scope').value==='All chapters'||stateOf(x)===$('#scope').value)}
+function renderChapters(){
+ let xs=visible()
+ $('#chapterRows').innerHTML=xs.map(x=>`<tr><td><input type="checkbox" data-select="${x.n}" aria-label="Chapter ${x.n}" ${selection.has(x.n)?'checked':''}></td><td>${btn('chapter:'+x.n,'Chapter '+pad(x.n),'','link')}${x.name?`<div class="muted limit clip">${esc(x.name)}</div>`:''}</td><td>${labelState(stateOf(x))}</td><td class="mono">${x.done} <span class="quiet">/ ${x.total}</span></td><td>${bar(x.done*100/x.total)}</td><td class="right"><div class="row" style="justify-content:end">${ib('script:'+x.n,'FileText','Edit script')}${ib('chapter:'+x.n,'Headphones','Review audio')}</div></td></tr>`).join('')||'<tr><td colspan="6">No matching chapters.</td></tr>'
+ $('#selected').textContent=selection.size+' selected'
+ $('#all').checked=!!xs.length&&xs.every(x=>selection.has(x.n));$('#all').indeterminate=!$('#all').checked&&xs.some(x=>selection.has(x.n))
+ if($('#runtime'))$('#runtime').textContent=estimate()
+}
+function estimate(){
+ let c=counts(b.chapters.filter(x=>selection.has(x.n))),j=jobs.find(x=>x.p===b.id&&x.kind==='render'&&x.stats.accepted&&x.stats.elapsed)
+ return (c.total-c.done)+' pending • '+size(c.estimated)+' estimated PCM'+(j?' • ~'+clock((c.total-c.done)*j.stats.elapsed/j.stats.accepted)+' from observed rate':' • ETA after first accepted batch')
+}
+function generate(){
+ return title('Generation','Only missing or invalid clips are queued by default.',btn('benchmark','Benchmark','Gauge'))+`<div class="stack"><div class="card pad between wrap"><div class="stack tight"><b>${b.attention==='sdpa'?'SDPA':'FlashAttention 2 · single clip'} · Original clone · GPU Whisper</b><p id="runtime"></p></div>${sel('batch','Native batch size',[[8,'8 clips'],[4,'4 clips'],[2,'2 clips'],[1,'1 clip'],[0,'Auto benchmark']],b.attention==='sdpa'?batch:1)}</div><div id="jobbox"></div>${production()}
+ <section class="card">${head('Job history')}<div id="history"></div></section>
+ ${assets('benchmark').map(a=>`<section class="card">${head('Batch benchmark • selected '+a.meta.selected,download('asset',a.id))}<div class="pad stack tight">${a.meta.results.map(x=>`<div>Batch ${x.size} · ${x.error?esc(x.error):x.passed+'/'+x.tested+' passed • '+Number(x.wall_seconds).toFixed(1)+'s'}</div>`).join('')}</div></section>`).join('')}</div>`
+}
+function jobControls(j){
+ return `<div class="actions">${['running','queued'].includes(j.state)?ib('pause:'+j.id,'Pause','Pause after current unit'):''}${['paused','failed','interrupted','cancelled','review'].includes(j.state)?btn('resume:'+j.id,'Resume','Play','small'):''}${['paused','running','pausing','queued'].includes(j.state)?ib('cancel:'+j.id,'Square','Cancel after current unit'):''}${ib('log:'+j.id,'Terminal','Job log')}</div>`
+}
+async function updateJobs(){
+ if(view!=='generate'||!$('#history'))return
+ const list=jobs.filter(j=>j.p===b.id),j=list.find(live)||list.find(x=>x.id===currentJob)||list[0]
+ $('#history').innerHTML=list.map(x=>`<div class="job"><div class="between wrap"><div class="row"><span class="mono quiet">#${x.id}</span><b>${esc(x.kind)}</b>${badge(x.state,x.state==='failed'?'danger':x.state==='complete'?'teal':'blue')}<small>${stamp(x.created)}</small></div>${jobControls(x)}</div></div>`).join('')||empty('ListMusic','No jobs yet','Choose one or more chapters to begin.')
+ if(!j){$('#jobbox').innerHTML='';return}
+ let a=j.stats,e=a.elapsed||0,rate=e&&a.accepted?a.accepted*60/e:0
+ $('#jobbox').innerHTML=`<div class="card pad stack"><div class="between wrap"><div class="row">${icon(live(j)?'Loader2':'Activity',live(j)?'spin':'')}<h2>${esc(j.kind)} · #${j.id}</h2>${badge(j.state,j.state==='failed'?'danger':'teal')}</div>${jobControls(j)}</div>
+ <div class="between"><b>${live(j)?esc(a.phase||'Waiting'):esc(j.state)} ${a.chapter?' • Chapter '+a.chapter:''} ${a.batch?' • Batch of '+a.batch:''}</b><small>${clock(e)} elapsed</small></div>
+ ${a.total?bar((a.done||0)*100/a.total)+`<div class="between"><span>${a.done||0} / ${a.total} processed</span><small>${rate?rate.toFixed(1)+' accepted/min'+(live(j)?' • ETA '+clock((a.total-(a.done||0))*60/rate):''):'Throughput unavailable'}</small></div>`:''}
+ ${j.kind==='render'?`<p class="hint">${a.accepted||0} accepted · ${a.rejected||0} rejected attempts · ${a.retries||0} retries · ${a.failed||0} unresolved · ${(a.qwen_seconds||0).toFixed(1)}s Qwen · ${(a.verification_seconds||0).toFixed(1)}s Whisper</p>`:''}
+ ${j.error?`<p class="danger">${esc(j.error)}</p>`:''}
+ ${live(j)?'<small>Pause and stop take effect between work units. A running encode may finish first.</small>':''}<pre id="tail"></pre></div>`
+ if(live(j)&&j.kind==='render'&&a.chapter&&a.accepted){
+   const snapshot=await api(bookUrl()+'/chapters/'+a.chapter)
+   const found=b.chapters.find(c=>c.n===a.chapter)
+   if(found&&view==='generate'){found.done=snapshot.filter(x=>x.take).length;found.bad=snapshot.filter(x=>x.status==='review'||x.replacement_failed||x.flag).length;renderChapters()}
+ }
+ const txt=await api('/api/jobs/'+j.id+'/log');if($('#tail')){$('#tail').textContent=txt.slice(-1800);$('#tail').hidden=!txt;$('#tail').scrollTop=99999}
+}
+
+
+const picker=()=>`<select id="chapter" aria-label="Select chapter">${opts(b.chapters.map(x=>[x.n,'Chapter '+pad(x.n)]),ch)}</select>`
+const assemblies=()=>assets('assembly').filter(a=>a.meta.ch===ch)
+const speakerName=role=>role.replaceAll('_',' ').replace(/\b[a-z]/g,c=>c.toUpperCase())
+function legendMarkup(markers,colors){
+ const cast=[...new Set(markers.map(m=>m.role))]
+ cast.sort((a,b)=>Number(b==='narrator')-Number(a==='narrator')||a.localeCompare(b))
+ return cast.map(r=>`<li data-speaker="${esc(r)}"><i aria-hidden="true" style="background:${esc(colors[r])}"></i>${esc(speakerName(r))}</li>`).join('')
+}
+function transport(){
+ let list=assemblies()
+ if(!list.length)return `<div class="card between pad wrap"><p>Build a timeline from the available takes. Missing clips are skipped in partial playback.</p>${btn('partial','Build playback','Play')}</div>`
+ if(!list.some(a=>a.id===activeAsset))activeAsset=list[0].id
+ return `<div class="card pad stack"><div class="between wrap"><select id="version" aria-label="Playback version">${opts(list.map(a=>[a.id,(a.meta.imported?a.name:a.meta.partial?'Partial':'Assembly')+' • '+stamp(a.at)]),activeAsset)}</select><div class="actions">${btn('placeSound','Place sound','Music','small')}${btn('partial','Build playback','RefreshCw','small')}${download('asset',activeAsset)}</div></div>
+ <small id="sync"></small><div class="stack tight"><div class="timeline" title="Click to seek"><canvas id="ruler" aria-label="Speaker timeline"></canvas><i class="playhead"></i></div>
+ <ul id="speakerLegend" aria-label="Speakers in this recording"></ul></div><audio preload="metadata" id="track" src="${url('asset',activeAsset)}"></audio>
+ <div class="between wrap"><div class="row">${ib('back','SkipBack','Previous clip')}${btn('play','','Play','circle primary','aria-label="Play or pause"')}${ib('next','SkipForward','Next clip')}<time id="time">00:00</time><span class="muted" id="duration"></span></div>
+ <div class="row"><span class="muted" id="now"></span><input type="text" id="seek" placeholder="3:56" aria-label="Jump to time" style="width:84px">${btn('seek','Jump','','small')}${ib('report','Flag','Report issue at current time')}</div></div><div class="source" id="spoken"></div></div>`
+}
+async function wirePlayer(){
+ const t=$('#track');marks=[];if(!t)return
+ const data=await api('/api/assets/'+activeAsset);if(t!==$('#track'))return
+ marks=data.markers
+ const colors=data.colors
+ $('#speakerLegend').innerHTML=legendMarkup(marks,colors)
+ const legend=$$('#speakerLegend li')
+ let activeSpeaker
+ const stale=marks.length!==rows.length||marks.some((m,i)=>m.id!==rows[i]?.id||m.text!==rows[i]?.text||m.take&&m.take!==rows[i].take||i>0&&m.ms!==undefined&&m.ms!==rows[i].ms)
+ $('#sync').textContent=data.imported?'Imported playback uses the original timing file. Rebuild to hear current edits.':stale?'This saved version differs from the current script, takes or pauses. Rebuild for current timing.':'Playback is synchronized with the selected takes.'
+ if(stale)$('#sync').className='warn'
+ const paint=()=>{
+ if(!t.duration)return
+ $('#duration').textContent='/ '+clock(t.duration)
+ const c=$('#ruler'),g=c.getContext('2d');c.width=c.clientWidth*2;c.height=c.clientHeight*2
+ marks.forEach((m,i)=>{
+ const a=m.start/t.duration*c.width,z=(m.end??marks[i+1]?.start??t.duration)/t.duration*c.width
+ g.fillStyle=colors[m.role]
+ g.fillRect(a,32,Math.max(1,z-a-2),72)
+ if(z-a>75){g.font='19px Inter';g.fillStyle='#95a8be';g.fillText(clock(m.start),a+3,23)}
+ })
+ }
+ function tick(){
+ const m=marks.findLast(x=>x.start<=t.currentTime)||marks[0]
+ $('#time').textContent=clock(t.currentTime);$('.playhead').style.left=(t.currentTime/(t.duration||1)*100)+'%'
+ if(m){
+ if(activeSpeaker!==m.role){
+   activeSpeaker=m.role
+   for(const el of legend)el.setAttribute('aria-current',String(el.dataset.speaker===activeSpeaker))
+ }
+ $('#now').textContent=m.id+' · '+speakerName(m.role);$('#spoken').textContent=m.text+(m.heard?'   /   Whisper: '+m.heard:'')
+ if(m.id!==cid&&rows.some(x=>x.id===m.id)){
+ cid=m.id;highlight(true);if(view==='review')inspectClip().catch(fail)
+ }
+ }
+ }
+ t.onloadedmetadata=paint;t.ontimeupdate=tick;t.onseeked=tick;t.onplay=()=>{$('[data-do="play"]').innerHTML=icon('Pause')};t.onpause=()=>{$('[data-do="play"]').innerHTML=icon('Play')}
+ const timeline=$('.timeline')
+ const timeAt=e=>Math.min(t.duration,e.offsetX/$('#ruler').clientWidth*t.duration)
+ timeline.onclick=e=>{if(t.duration){t.currentTime=timeAt(e);tick()}}
+ timeline.onmousemove=e=>{
+   const at=timeAt(e),m=marks.findLast(x=>x.start<=at)
+   timeline.title=m?`${clock(at)} · ${speakerName(m.role)} · ${m.id}`:'Click to seek'
+ }
+ const initial=marks.find(x=>x.id===cid)
+ if(initial)t.currentTime=initial.start
+ paint();tick()
+}
+function highlight(scroll){
+ $$('[data-clip]').forEach(el=>el.classList.toggle('selected',el.dataset.clip===cid))
+ if(scroll)$('[data-clip="'+cid+'"]')?.scrollIntoView({block:'nearest'})
+}
+function editor(){
+ const rev=view==='review'
+ return title(rev?'Audio review':'Script editor',rev?'Select a take, jump to a timestamp or flag an issue.':'Original text stays available alongside pronunciation edits.',picker()+(!rev?btn('dictionary','Pronunciations','NotebookText'):'')+btn('retry','Retry selected','RotateCw','primary'))+
+ `<div class="stack">${rev?transport():''}${rows.some(x=>x.inferred)?`<div class="notice between wrap">Speaker assignments are provisional. Check them before final export. ${btn('reviewed','Confirm this chapter','CheckCheck','small')}</div>`:''}
+ <div class="split"><section class="card"><div class="pad stack tight"><input type="search" placeholder="Search clip ID, text or transcript" id="find" value="${esc(search)}"><div class="wrap">
+ <select id="speaker" aria-label="Role filter">${opts([['','All roles'],...b.roles.map(r=>[r,r])],speaker)}</select><select id="filter" aria-label="Clip status">${opts([['','All clips'],['review','Needs review'],['missing','Missing'],['verified','Verified'],['flag','Flagged'],['diff','Text changed'],['inferred','Check speaker']],filter)}</select><small id="rowCount"></small></div></div>
+ <div class="cliplist" id="rows"></div></section><section class="card pad stack" id="inspect"></section></div></div>`
+}
+function drawRows(){
+ const match=rows.filter(x=>(!speaker||x.role===speaker)&&(!filter||filter===x.status||filter==='review'&&(x.replacement_failed||x.flag||x.inferred)||filter==='flag'&&x.flag||filter==='diff'&&x.source!==x.text||filter==='inferred'&&x.inferred)&&[x.id,x.text,x.heard,x.source].join(' ').toLowerCase().includes(search.toLowerCase()))
+ $('#rowCount').textContent=match.length+' clips • '+chosen.size+' selected'
+ $('#rows').innerHTML=match.map(x=>`<div class="cliprow ${x.id===cid?'selected':''}" data-clip="${x.id}"><input type="checkbox" data-pick="${x.id}" aria-label="Select ${x.id}" ${chosen.has(x.id)?'checked':''}><div class="grow"><div class="between"><div class="row"><span class="mono quiet">${x.id}</span><b class="teal">${esc(x.role)}</b></div>${x.flag?badge('Flagged','warn'):x.replacement_failed?badge('Take failed','warn'):x.inferred?badge('Check role','warn'):badge(x.status,x.take?'teal':x.status==='review'?'warn':'muted')}</div><p>${esc(x.text)}</p></div>${x.take?ib('audition:'+x.take,'Play','Listen'):''}</div>`).join('')||empty('Search','No matching clips')
+}
+async function inspectClip(){
+ let x=rows.find(x=>x.id===cid);if(!x||!$('#inspect'))return
+ let rev=view==='review'
+ $('#inspect').innerHTML=`<div class="between"><h2>Clip ${cid}</h2><div class="actions">${ib('prevclip','ChevronLeft','Previous clip')}${ib('nextclip','ChevronRight','Next clip')}${ib('flag','Flag','Flag or clear an issue')}</div></div>
+ ${x.flag?`<div class="notice">${esc(x.flag)}</div>`:''}
+ <div class="stack tight"><span class="eyebrow">Source · Paragraph ${x.par}</span><div class="source">${esc(x.source)}</div></div>
+ <form id="edit" class="stack">${area('text','Spoken text',x.text,3)}<label>Speaker<input name="role" list="roles" required pattern="[a-z][a-z0-9_]*" value="${esc(x.role)}"><datalist id="roles">${opts(b.roles.map(r=>[r,r]))}</datalist></label>
+ <div class="actions">${sub('Save edits','Save')}${btn('redo','New take','RotateCw')}${!rev?ib('split','Scissors','Split clip')+ib('merge','Combine','Merge with next'):''}</div></form>
+ <div class="between"><h3>Takes</h3><div class="actions">${btn('compare','Play in order','Play','small ghost')}</div></div><div id="takes" class="takes"></div>`
+ const target=$('#takes'),ts=await api(bookUrl()+'/takes/'+ch+'/'+x.id)
+ if(target!==$('#takes'))return
+ target.innerHTML=ts.map(t=>`<div class="take"><div class="between"><div class="row">${badge(x.take===t.id?'Active':!t.current?'Prior version':t.accepted?'Passed':'Review',x.take===t.id?'teal':'warn')}<small>#${t.id} · ${esc(t.origin)}</small></div><small>${t.seconds?.toFixed(2)||'—'} s</small></div>
+ <p>${esc(t.meta.item?.text)}</p><small>Whisper · ${esc(t.meta.heard||'No transcript')}</small>
+ ${t.meta.reason?`<small class="warn">${esc(t.meta.reason)}</small>`:''}
+ ${t.valid?player('take',t.id):'<small>Audio missing or changed</small>'}
+ ${t.valid&&t.current&&(x.take!==t.id||x.replacement_failed)?btn('approve:'+t.id,x.take===t.id?'Keep current performance':'Approve after listening','Check','small')+(t.alias?btn('alias:'+t.id,'Accept exact alias','CheckCheck','small'):''):''}
+ <details><summary>Log and approvals</summary><pre>${esc(JSON.stringify({at:stamp(t.at),...t.meta,approvals:t.history},null,2))}</pre></details></div>`).join('')||'<p>No recordings for this clip yet.</p>'
+}
+function pace(){
+ return title('Pacing','Added silence between clips, in milliseconds. Recorded pauses remain intact.',picker()+btn('rebuild','Reassemble chapter','Layers3','primary'))+
+ `<div class="stack">${transport()}<div class="split"><section class="card">${head('Transitions',badge('Nuanced','teal'))}<div class="scroll table"><table><thead><tr><th>Next clip</th><th>Reason</th><th>Gap</th><th></th></tr></thead><tbody>
+ ${rows.slice(1).map(x=>`<tr data-clip="${x.id}" class="selectable"><td class="mono">${x.id}</td><td>${esc(x.why)}<div class="muted clip limit">${esc(x.text)}</div></td><td>${x.ms} ms</td><td>${ib('gap:'+x.id,'PenLine','Override gap')}</td></tr>`).join('')}</tbody></table></div></section>
+ <section class="card">${head('Book defaults',btn('resetGaps','Reset','RotateCcw','small ghost'))}<form id="pace" class="pad stack">${Object.entries(b.gaps).map(([k,v])=>`<div class="between"><span>${esc(k)}</span><input aria-label="${k}" name="${k}" type="number" min="0" max="5000" required style="width:85px" value="${v}"></div>`).join('')}${sub('Save pacing','Save')}<small>Manual overrides take priority. Compare assemblies from the playback menu.</small></form></section></div></div>`
+}
+function drawWaves(){
+ $$('.wave').forEach(c=>{
+ const a=b.voices.find(v=>v.id===c.dataset.voice).meta.peaks,g=c.getContext('2d')
+ c.width=720;c.height=112;let max=Math.max(...a)
+ a.forEach((y,i)=>{g.fillStyle=i%5===0?'#3ea08c':'#61cbb6';g.fillRect(i*4,55-y/max*52,2,2+y/max*104)})
+ })
+}
+function voices(){
+ roleId=b.roles.includes(roleId)?roleId:b.roles[0]
+ const selected=b.voices.find(x=>x.id===(voiceId||b.cast[roleId]))||b.voices[0]
+ voiceId=selected?.id
+ const v=selected,m=v?.meta
+ return title('Voice Studio','Reusable references and per-book cast assignments.',btn('reference','Import reference','Upload')+btn('design','Design a voice','Wand2','primary'))+
+ `<div class="stack"><div class="split"><div class="card">${head('Cast',btn('addRole','New role','Plus','small ghost'))}
+ <div class="cliplist">${b.roles.map(r=>{const a=b.voices.find(x=>x.id===b.cast[r]);return `<div class="between selectable pad ${r===roleId?'selected':''}" data-do="role:${r}"><span class="row"><i class="pill">${r.slice(0,2).toUpperCase()}</i><span><b>${r}</b><br><small>${esc(a?.name||'Unassigned')}</small></span></span>${badge(a?.available?'Ready':'Missing',a?.available?'teal':'warn')}</div>`}).join('')}</div></div>
+ <div class="card pad stack">${v?`<div class="between"><h2>${esc(v.name)} ${m.option||''}</h2>${v.available?`<a class="btn small" href="/api/voices/${v.id}/export">${icon('Download')}Export</a>`:badge('Unavailable','warn')}</div>
+ <canvas class="wave" data-voice="${v.id}"></canvas>${v.available?player('voice',v.id):''}
+ <small>${m.rate/1000} kHz mono · ${m.seconds}s · ${m.rms} dBFS RMS · ${stamp(v.at)}</small>
+ <div class="source">${esc(v.script)}</div>
+ ${m.prompt?`<p class="hint">${esc(m.prompt)}<br>Seed ${m.seed} · VoiceDesign · SDPA<br>Whisper · ${esc(m.heard)}</p>`:''}
+ ${m.reason?`<p class="warn">${esc(m.reason)}</p>`:''}
+ ${v.available?`<div class="actions">${btn('assign','Assign to '+roleId,'Check','primary')}${btn('clone','Test clone','Play')}${ib('trim','Scissors','Trim or correct transcript')}</div>`:''}
+ <small>Assignment keeps all previous versions. Whisper checks words. Judge accent and likeness by ear.</small>
+ ${assets('clone').filter(x=>x.meta.voice===voiceId).map(x=>`<div class="divider stack tight"><b>Clone test</b><p>${esc(x.meta.text)}</p>${player('asset',x.id)}<small>${esc(x.meta.reason||'Passed')} • ${esc(x.meta.heard)}</small></div>`).join('')}`:empty('MicVocal','Add your first reference','Use a clear 5–15 second recording and its exact transcript.',btn('reference','Import recording','Upload'))}</div></div>
+ <div class="between"><h2>Voice library · ${b.voices.length}</h2>${btn('sequence','Play selected in order','Play','small')}</div><div class="grid">
+ ${b.voices.map(x=>`<div class="card pad stack tight ${x.id===voiceId?'selected':''}"><div class="between">${btn('voice:'+x.id,esc(x.name)+' '+(x.meta.option||''),'','link')}<input type="checkbox" aria-label="Compare ${esc(x.name)}" data-compare="${x.id}"></div><small>${stamp(x.at)} · ${x.meta.seconds}s</small>${x.available?player('voice',x.id):badge('Unavailable','warn')}${btn('voice:'+x.id,'Inspect reference','ArrowRight','small ghost')}</div>`).join('')}</div></div>`
+}
+function output(a){
+ return `<div class="pad stack tight"><div class="between wrap"><b>${esc(a.name)}</b><div class="actions"><small>${stamp(a.at)}</small>${download('asset',a.id)}</div></div>${player('asset',a.id)}<details><summary>File location</summary><code>${esc(lib.root+'/'+a.path)}</code></details></div>`
+}
+function master(){
+ let vals=JSON.parse(localStorage['mix'+b.id]||'{}'),music=[['','None'],...assets('music').map(x=>[x.id,x.name])],headings=assets('heading').length
+ const chosen=chapters().filter(x=>selection.has(x))
+ const form=`<form class="card pad stack" id="mix"><h2>Export settings</h2>${sel('format','Format',[['m4b','M4B · AAC 160 kbps · Chapters'],['mp3','MP3 · 192 kbps'],['wav','WAV · 48 kHz stereo']])}
+ <div class="two">${num('speech','Speech · LUFS',-18,-30,-12,.5)}${num('gap','Chapter gap · seconds',headings?.5:2,0,15,.05)}</div>
+ ${check('dry','Keep a separate dry WAV')}${headings?check('headings','Include cached chapter announcements',true):''}
+ <div class="between divider wrap"><h3>Music &amp; SFX</h3>${btn('nav:sound','Edit timeline','Music','small')}</div>
+ ${check('placed','Include placed sounds ('+Object.values(b.soundtrack||{}).flat().filter(x=>!x.muted).length+' active)',true)}
+ <div class="between divider"><h3>Background music</h3>${ib('music','Upload','Import music')}</div>
+ ${sel('music','Normal track',music)}${sel('action','Action track',music)}
+ <div class="row"><div class="grow">${sel('cues','Action cues',[[ '',b.id==='existing'?'Heirs · 9 scene cues':'Upload cue map'],...assets('cues').map(x=>[x.id,x.name])])}</div>${ib('cues','Upload','Upload cue JSON')}</div>
+ <div class="two">${num('level','Normal · LUFS',-30,-45,-20,.5)}${num('action_level','Action · LUFS',-30,-45,-20,.5)}</div>
+ ${num('offset','Music start · seconds',0,0,86400,.1)}${check('loop','Loop with seam crossfade',true)}
+ <details><summary>Sidechain ducking</summary><div class="two">${num('threshold','Threshold',.09,.001,1,.001)}${num('ratio','Ratio',2,1,10,.1)}${num('attack','Attack · ms',65,1,1000)}${num('release','Release · ms',700,20,4000)}</div></details>
+ <div class="divider stack tight"><h3>Preview</h3>${sel('previewChapter','Chapter',chapters().map(n=>[n,'Chapter '+n]),chapters().includes(10)?10:ch)}
+ <div class="two">${num('start','Start · seconds',0,0,86400,.1)}${num('length','Duration · seconds',90,1,600,.1)}</div>
+ ${btn('preview','Render preview','Play')}</div>
+ <div class="divider stack tight"><h3>Final export</h3>${sel('range','Chapters',[['all','Whole book'],['selected','Selected chapters ('+chosen.length+')']])}${sub('Export audiobook','Disc3')}</div></form>`
+ setTimeout(()=>{if(!$('#mix'))return;for(let [k,v] of Object.entries(vals)){let el=$('#mix').elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else if(el.type!=='select-one'||[...el.options].some(o=>o.value===String(v)))el.value=v}},0)
+ return title('Mastering','Export from verified speech with versioned audio and chapter markers.',btn('nav:settings','Book metadata','Settings2'))+`<div class="split"><div class="stack"><div class="card">${head('Listening room',btn('music','Add music','Plus','small'))}${assets('preview').length?output(assets('preview')[0]):empty('Headphones','Preview the mix','Choose a chapter and render a short section to hear your settings.')}</div><div class="card">${head('Export history')}${b.assets.filter(x=>['master','dry','preview'].includes(x.kind)).map(output).join('')||empty('Disc3','No exports yet')}</div>${assets('music').length?`<div class="card">${head('Music library')}${assets('music').map(output).join('')}</div>`:''}</div>${form}</div>`
+}
+function settings(){
+ return title('Settings','Changes to voices and attention affect speech reuse. Pacing and mix changes preserve it.')+`<div class="two"><div class="stack"><form id="settings" class="card pad stack"><h2>Book metadata</h2>${fld('title','Book title',b.title,true)}${fld('author','Author',b.author)}${fld('series','Series',b.series)}${btn('cover','Choose cover artwork','Upload')}
+ ${sel('attention','Inference backend',[['sdpa','SDPA · Native batches'],['flash_attention_2','FlashAttention 2 · Single clip']],b.attention)}
+ <p class="hint">Qwen3-TTS 1.7B Base · bfloat16 · original clone<br>Temperature 0.75 · top-p 0.95 · repetition penalty 1.05<br>Whisper base.en · GPU · 24 kHz mono speech</p>${sub('Save settings','Save')}</form>
+ <section class="card pad stack"><h2>Revision history</h2><p class="hint">Restore the book configuration from before an edit. Saved takes remain available.</p><div class="cliplist">${b.history.map(x=>`<div class="between job"><span>${esc(x.note)}<br><small>v${x.rev} • ${stamp(x.at)}</small></span>${btn('restore:'+x.rev,'Restore','RotateCcw','small')}</div>`).join('')||'No edits yet.'}</div></section></div>
+ <div class="stack"><div class="card pad stack"><h2>Local workspace</h2><code>${esc(lib.root)}</code>
+ ${b.id==='existing'?btn('scan','Rescan original cache','ScanLine'):''}${(b.scan||[]).map(t=>`<p>${esc(t)}</p>`).join('')}
+ <a class="btn" href="${bookUrl()}/plan">${icon('Download')}Export voice plan</a>${btn('folder','Project folders','FolderOpen')}${btn('health','Project health & storage','Activity')}</div>
+ <div class="card pad stack"><h2>System</h2>${sys?`<p>Python ${sys.python} · ${sys.cpu} threads · ${size(sys.ram)} memory</p><p>${esc(sys.gpu?.name||'GPU telemetry unavailable')}</p>${Object.entries({...sys.tools,...sys.modules}).map(([k,v])=>`<div class="between">${k}${badge(v?'Detected':k==='flash_attn'?'Optional':'Unavailable',v?'teal':'warn')}</div>`).join('')}`:'Checking installed tools…'}</div></div></div>`
+}
+
+
+function rememberMix(){
+ let f=$('#mix');if(!f)return {}
+ let data=Object.fromEntries(new FormData(f))
+ for(let el of f.elements)if(el.name){if(el.type==='checkbox')data[el.name]=el.checked;if(el.type==='number')data[el.name]=+el.value}
+ localStorage['mix'+b.id]=JSON.stringify(data);return data
+}
+async function edit(op,data,msg='Changes saved'){
+ await api(bookUrl()+'/edit',{op,data,chapter:ch,rev:b.rev});$('#modal').close();await refresh();await go(view,false);notify(msg)
+}
+async function queue(kind,extra={}){
+ const opts={kind,...extra}
+ if(kind==='render'||kind==='benchmark')opts.batch=b.attention==='sdpa'?batch:1
+ const r=await api(bookUrl()+'/jobs',opts);currentJob=r.id;$('#modal').close()
+ jobs=await api('/api/jobs');renderedJobState=jobs.map(j=>j.id+j.state).join();await go('generate');notify('Queued job #'+r.id)
+}
+async function exportMix(preview){
+ if(!$('#mix').reportValidity())return
+ const data=rememberMix(),nums=preview?[+data.previewChapter]:data.range==='all'?chapters():[...selection]
+ delete data.previewChapter;delete data.range
+ await queue(preview?'preview':'master',{...data,chapters:nums})
+}
+function recordingForm(trim){
+ const v=trim?b.voices.find(x=>x.id===voiceId):null
+ modal(trim?'New reference version':'Import reference',`<form id="reference" class="stack">${fld('name','Voice name',v?.name||roleId||'',true)}
+ ${v?player('voice',v.id)+`<input type="hidden" name="parent" value="${v.id}">`:'<label>Recording<input type="file" name="file" accept="audio/*" required></label>'}
+ ${area('script','Exact transcript of the trimmed recording',v?.script,4)}<div class="two">${num('start','From · seconds',0,0,86400,.001)}${num('end','To · 0 for end',0,0,86400,.001)}</div><p class="hint">Use a clean 5–15 second sample. The original stays in your library. Assign the new version after listening.</p>${sub('Save reference','Save')}</form>`)
+}
+function selectChapter(n){
+ ch=n;chosen.clear();cid=null;activeAsset=null;speaker=filter=search=''
+}
+function sequence(els){
+ audioList=[...els]
+ if(!audioList.length)throw Error('Choose recordings first.')
+ function next(){
+ let a=audioList.shift()
+ if(!a)return
+ a.currentTime=0;a.onended=next;a.play().catch(fail)
+ }
+ next()
+}
+async function selectClip(id,seek=true){
+ cid=id;highlight(false)
+ if(view==='review'||view==='script')await inspectClip()
+ const m=marks.find(x=>x.id===id)
+ if(seek&&m&&$('#track'))$('#track').currentTime=m.start
+}
+function fileDialog(kind){
+ rememberMix()
+ modal('Import '+({music:'music',cover:'cover artwork',cues:'action cues'})[kind],`<form id="upload" class="stack" data-kind="${kind}"><input type="file" name="file" required accept="${kind==='music'?'audio/*':kind==='cover'?'image/jpeg,image/png':'.json'}">${sub('Import','Upload')}</form>`)
+}
+const projectFolders=[
+ ['music','Music','Shared scores and ambience.'],
+ ['sound_effects','Sound effects','Shared spot effects and loops.'],
+ ['books','Books','Source EPUBs and voice plans.'],
+ ['voices','Voices','Reference audio, transcripts and auditions.'],
+ ['output','Output','Takes, chapters and finished audiobooks.'],
+ ['scripts','Scripts','Python programs from ChatGPT. Run them manually in Ubuntu.']
+]
+function showFolders(){
+ const items=projectFolders.map(([key,name,info])=>`<section class="folder-row between wrap">
+ <div class="stack tight"><h3>${name} <small>/${key}</small></h3><p>${info}</p></div>
+ <div class="actions">${btn('copyfolder:'+key,'Copy path','Copy','small')}${lib.explorer?btn('explore:'+key,'Open','FolderOpen','small'):''}</div></section>`).join('')
+ modal('Project folders',`<code class="folder-root">${esc(lib.root)}</code>${items}
+ ${!lib.explorer?'<p>To open a folder in Ubuntu, type <code>cd </code> followed by the copied path.</p>':''}
+ <details><summary>App data and backups</summary><p>Back up the whole project, including the hidden .audiobook-studio folder. Keep older linked files in place.</p>${btn('copyfolder:.audiobook-studio','Copy app data path','Copy','small')}</details>`)
+}
+async function action(a){
+ const [k,v]=a.split(':'),x=rows.find(x=>x.id===cid)
+ let t=$('#track')
+ switch(k){
+ case 'close':$('#modal').close();break
+ case 'menu':$('#rail').classList.toggle('show');break
+ case 'theme':localStorage.theme=document.documentElement.classList.toggle('light')?'light':'dark';navigation();break
+ case 'placeSound':{const m=marks.findLast(x=>x.start<=t.currentTime);soundJump=m?{id:m.id,offset:t.currentTime-m.start}:null;await refresh();await go('sound');break}
+ case 'nav':if(view==='master')rememberMix();await refresh();await go(v);break
+ case 'folder':showFolders();break
+ case 'copyfolder':await navigator.clipboard.writeText(lib.root+'/'+v);notify('Folder path copied');break
+ case 'explore':await api('/api/folders/'+v,{});break
+ case 'switch':modal('Switch project',lib.books.map(x=>btn('open:'+x.id,esc(x.title),'BookOpen',b.id===x.id?'active':'')).join('')+btn('import','New project','Plus'));break
+ case 'open':$('#modal').close();await openBook(v);break
+ case 'recheck':await refresh();await go('library');break
+ case 'shelf':{const item=await api('/api/shelf/'+v,{});await refresh();await openBook(item.id);break}
+ case 'health':{
+   const info=await api(bookUrl()+'/health')
+   modal('Project health & storage',`<h3>${info.issues.length?info.issues.length+' items to review':'Project checks passed'}</h3><div class="cliplist">${info.issues.map(i=>`<p>${esc(i)}</p>`).join('')}</div>
+   <p>Selected takes · ${size(info.current)}</p><p>Other takes · ${size(info.other)}</p><p>Listening copies · ${size(info.cache)}</p>
+   <small>Other takes include previous versions and rejected attempts. Keep these for review. Listening copies are rebuilt automatically.</small>
+   ${info.cache?btn('clearListening','Clear listening copies','Trash2'):''}`)
+   break}
+ case 'clearListening':if(confirm('Clear temporary listening copies? Studio will recreate them when you open Music & SFX.')){await api(bookUrl()+'/clear-listening',{});$('#modal').close();notify('Listening copies cleared.')}break
+ case 'existing':await api('/api/existing',{});await refresh();renderedJobState='';await openBook('existing','generate');break
+ case 'newtext':case 'import':
+ modal('New project',`<form id="import" class="stack">${fld('title','Project title • optional')}${k==='import'?'<label>EPUB or voice plan<input type="file" name="file" accept=".json,.epub"></label>':''}
+ ${area('text','Or paste the first chapter','',5,false)}<small>EPUB spine entries become chapters. Check provisional narrator assignments in the script editor.</small>${sub('Create project','BookOpen')}</form>`);break
+ case 'append':modal('Add chapter',`<form id="append" class="stack">${fld('name','Chapter title')}${area('text','Chapter text','',7)}${sub('Add chapter')}</form>`);break
+ case 'scan':await queue('scan');break
+ case 'clear':selection.clear();renderChapters();break
+ case 'selectAll':selection=new Set(chapters());renderChapters();break
+ case 'render':case 'benchmark':case 'assemble':await queue(k,{chapters:[...selection]});break
+ case 'rebuild':case 'partial':activeAsset=null;await queue(k==='partial'?k:'assemble',{chapters:[ch]});break
+ case 'log':modal('Job #'+v,`<pre>${esc(await api('/api/jobs/'+v+'/log')||'No output yet.')}</pre>`);break
+ case 'pause':case 'resume':case 'cancel':await api('/api/jobs/'+v+'/'+k,{});currentJob=+v;jobs=await api('/api/jobs');await updateJobs();break
+ case 'chapter':case 'script':selectChapter(+v);await go(k==='script'?k:'review');break
+ case 'retry':case 'redo':{
+ const ids=k==='retry'?[...chosen]:[cid]
+ if(!ids.length)throw Error('Select clips using the checkboxes.')
+ if($('#edit')&&($('#edit').elements.text.value!==x.text||$('#edit').elements.role.value!==x.role))throw Error('Save your edits before generating a new take.')
+ if(confirm('Generate '+ids.length+' replacement take(s)? Previously accepted takes stay available.')){await queue('render',{chapters:[ch],ids});chosen.clear()}
+ break}
+ case 'dictionary':{
+ const shared=(await api('/api/pronunciations')).filter(([p,q])=>!b.rules.some(([x,y])=>x===p&&y===q))
+ modal('Pronunciations',`<p>Apply a case-sensitive whole-word substitution to spoken text throughout this book.</p>${b.rules.map(([p,q])=>`<div class="source">${esc(p)} → ${esc(q)}</div>`).join('')}${shared.length?`<h3>From other books</h3>${shared.map(([p,q])=>btn('borrowRule',esc(p+' → '+q),'Plus','small',`data-from="${esc(p)}" data-to="${esc(q)}"`)).join('')}`:''}<form id="rule" class="stack">${fld('find','Current spelling','',true)}${fld('replace','Spoken form','',true)}${sub('Apply to book')}</form>`);break}
+ case 'reviewed':if(confirm('Have you checked all speaker assignments in this chapter?'))await edit('review',{});break
+ case 'report':case 'flag':modal('Issue • '+cid,`<form id="flag" class="stack">${area('note','Review note • clear to resolve',x.flag||(k==='report'?clock(t.currentTime)+' — ':''),3,false)}${sub('Save issue')}</form>`);break
+ case 'split':modal('Split after word',`<form id="split" class="stack">${['source','text'].map(key=>`<div class="source">${esc(x[key])}</div>${sel(key,key==='text'?'Spoken':'Source',x[key].trim().split(/\s+/).slice(0,-1).map((z,i)=>[i+1,(i+1)+' · '+z]))}`).join('')}${sub('Split clip','Scissors')}</form>`);break
+ case 'merge':if(confirm('Join this clip with the next? This will require a new take.'))await edit('merge',{clip:cid});break
+ case 'approve':case 'alias':if(k==='alias'||confirm('Have you listened to this take and verified every word?')){await api(bookUrl()+'/approve',{chapter:ch,take:+v,mode:k==='alias'?'alias':'listener'});await refresh();await go(view,false);notify('Take approved. Reassemble to update the timeline.')}break
+ case 'audition':$$('audio').forEach(a=>a.pause());if(localVoice)localVoice.pause();localVoice=new Audio(url('take',v));await localVoice.play();break
+ case 'compare':sequence($$('#takes audio'));break
+ case 'sequence':sequence($$('[data-compare]:checked').map(x=>x.closest('.card').querySelector('audio')).filter(Boolean));break
+ case 'prevclip':case 'nextclip':{const z=rows[rows.indexOf(x)+(k==='prevclip'?-1:1)];if(z){await selectClip(z.id);highlight(true)}break}
+ case 'play':if(t.paused)await t.play();else t.pause();break
+ case 'seek':{const z=sec($('#seek').value);if(!Number.isFinite(z)||z<0||z>=t.duration)throw Error('Enter a time inside this recording.');t.currentTime=z;break}
+ case 'back':case 'next':{const i=marks.findLastIndex(m=>m.start<=t.currentTime);t.currentTime=marks[Math.max(0,Math.min(marks.length-1,i+(k==='back'?-1:1)))].start;break}
+ case 'gap':cid=v;modal('Silence before '+v,`<form id="gap" class="stack"><label>Milliseconds • blank restores the rule<input name="ms" type="number" min="0" max="5000" placeholder="Automatic" value="${b.overrides[ch+'/'+v]??''}"></label>${sub('Save override')}</form>`);break
+ case 'resetGaps':await edit('pace',{values:lib.defaults});break
+ case 'role':roleId=v;voiceId=null;await go('voices',false);break
+ case 'voice':voiceId=v;await go('voices');break
+ case 'assign':if(confirm('Use this recording for '+roleId+'? A changed reference requires new speech for this role.'))await edit('cast',{role:roleId,voice:voiceId},'Voice assigned');break
+ case 'addRole':modal('New cast role',`<form id="newrole" class="stack">${fld('role','Role ID • lowercase, underscores','',true)}${sub('Add role')}</form>`);break
+ case 'trim':case 'reference':recordingForm(k==='trim');break
+ case 'clone':case 'design':modal(k==='clone'?'Test this clone':'VoiceDesign auditions',`<form id="${k}" class="stack">${k==='design'?fld('name','Voice name',roleId,true)+area('prompt','Voice, accent and delivery direction','',4)+sel('count','Same dialogue, independent seeds',[[3,'A / B / C'],[4,'4 takes'],[5,'5 takes']]):''}${area('text','Test dialogue','The rain had stopped. Beyond the harbor, a single light was moving slowly across the water.',4)}${sub('Generate auditions','MicVocal')}</form>`);break
+ case 'cover':case 'cues':case 'music':fileDialog(k);break
+ case 'preview':await exportMix(true);break
+ case 'restore':if(confirm('Restore this book revision? The current revision will be saved.')){await edit('restore',{rev:+v});selection=new Set(chapters());selectChapter(chapters()[0])}break
+ }
+}
+document.addEventListener('click',async e=>{
+ const el=e.target.closest('[data-do]')
+ try{
+ if(el?.dataset.do==='borrowRule'){const f=$('#rule');f.elements.namedItem('find').value=el.dataset.from;f.elements.namedItem('replace').value=el.dataset.to;return}
+ if(el){el.disabled=true;try{await action(el.dataset.do)}finally{el.disabled=false}return}
+ const r=e.target.closest('[data-clip]');if(r&&!e.target.matches('input'))await selectClip(r.dataset.clip)
+ }catch(err){fail(err)}
+})
+document.addEventListener('submit',async e=>{
+ e.preventDefault()
+ const f=e.target,fd=new FormData(f),d=Object.fromEntries(fd),submitter=e.submitter
+ if(submitter)submitter.disabled=true
+ try{
+ switch(f.id){
+ case 'import':{if(!d.file?.size)fd.delete('file');const data=await api('/api/import',fd);$('#modal').close();await refresh();await openBook(data.id);break}
+ case 'reference':voiceId=await api('/api/voice',fd);$('#modal').close();await refresh();await go('voices');break
+ case 'upload':await api(bookUrl()+'/upload/'+f.dataset.kind,fd);$('#modal').close();await refresh();await go(view,false);break
+ case 'mix':await exportMix(false);break
+ case 'design':case 'clone':if(d.count)d.count=+d.count;await queue(f.id,{...d,voice:voiceId||'',name:d.name||roleId});break
+ case 'pace':await edit('pace',{values:d});break
+ case 'newrole':if(b.roles.includes(d.role))throw Error('Role already exists.');roleId=d.role;await edit('cast',{role:d.role,voice:''});break
+ case 'rule':if(confirm('Apply this pronunciation throughout the book? Affected lines will need new audio.'))await edit('rule',d);break
+ case 'settings':if(d.attention===b.attention||confirm('Change attention method? Cached takes are scoped to the selected backend.'))await edit('settings',d);break
+ default:await edit(f.id,{...d,clip:cid});highlight(true)
+ }
+ }catch(err){fail(err)}finally{if(submitter)submitter.disabled=false}
+})
+document.addEventListener('change',async e=>{
+ let el=e.target
+ try{
+ if(el.dataset.select){selection[el.checked?'add':'delete'](+el.dataset.select);renderChapters()}
+ if(el.dataset.pick){chosen[el.checked?'add':'delete'](el.dataset.pick);drawRows()}
+ if(el.id==='all'){for(let x of visible())selection[el.checked?'add':'delete'](x.n);renderChapters()}
+ if(el.id==='scope')renderChapters()
+ if(el.id==='chapter'){if(view==='sound'&&!leaveDesk()){el.value=ch;return}selectChapter(+el.value);await go(view,false)}
+ if(el.id==='filter'){filter=el.value;drawRows()}
+ if(el.id==='speaker'){speaker=el.value;drawRows()}
+ if(el.id==='version'){activeAsset=el.value;await go(view,false)}
+ if(el.name==='batch'){batch=+el.value;if(b.attention!=='sdpa'){el.value=1;batch=1;notify('FlashAttention uses the single-clip worker.')}}
+ if(el.closest('#mix'))rememberMix()
+ }catch(err){fail(err)}
+})
+document.addEventListener('input',e=>{if(e.target.id==='find'){search=e.target.value;drawRows()}})
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='seek')action('seek').catch(fail)})
+document.addEventListener('play',e=>{$$('audio').forEach(a=>{if(a!==e.target)a.pause()});if(localVoice&&e.target!==localVoice)localVoice.pause()},true)
+$('#modal').onclose=()=>{$('#modal').innerHTML=''}
+async function poll(){
+ try{
+ jobs=await api('/api/jobs')
+ const state=jobs.map(j=>j.id+j.state).join()
+ if(b&&renderedJobState!==state&&jobs.some(j=>j.p===b.id)){
+  const old=b.id,data=await api(bookUrl())
+  if(b?.id===old){b=data;if(view==='overview')await go(view,false);if(view==='generate')renderChapters()}
+ }
+ renderedJobState=state;telemetry()
+ if(view==='generate')await updateJobs()
+ }catch(e){console.warn(e)}finally{setTimeout(poll,1800)}
+}
+async function boot(){
+ document.documentElement.classList.toggle('light',localStorage.theme==='light')
+ await refresh()
+ if(lib.books.some(x=>x.id===localStorage.book))await openBook(localStorage.book)
+ else await go('library')
+ const system=async()=>{try{sys=await api('/api/system');telemetry()}catch(e){console.warn(e)}}
+ system();setInterval(system,6000);poll()
+}
+boot().catch(fail)
+
+// Keep the selected transcript stable while the listener edits it.
+document.addEventListener('focusin',e=>{
+ if(e.target.closest('#edit, #modal form'))$('#track')?.pause()
+})
