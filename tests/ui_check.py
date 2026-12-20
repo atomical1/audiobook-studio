@@ -1,5 +1,5 @@
 """Use module entry point python -m tests.ui_check [--browser]. Temporary projects only."""
-import os, sys, socket, subprocess, tempfile, time, urllib.request, shutil
+import os, sys, socket, subprocess, tempfile, time, urllib.request
 from pathlib import Path
 
 def browser(base):
@@ -8,17 +8,31 @@ def browser(base):
         br = pw.chromium.launch(headless=True)
         page = br.new_page(viewport={'width': 1440, 'height': 900})
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('pageerror', lambda e: errors.append(e.stack or str(e)))
         page.on('dialog', lambda d: d.accept())
         page.goto(base)
 
         def click(k):
             page.locator('[data-do="' + k + '"]').first.click()
+            if k.startswith('nav:'):
+                page.locator('[data-do="' + k + '"].active').wait_for()
 
-        def wait():
-            page.locator('#jobbox .badge').get_by_text('complete', exact=True).or_(page.locator('#jobbox .badge').filter(has_text='complete')).first.wait_for(timeout=45000)
+        def wait_for_audio(expression):
+            # Playwright wait_for_function uses eval, blocked by Studio's CSP.
+            for _ in range(150):
+                if page.evaluate(expression):
+                    return
+                page.wait_for_timeout(100)
+            raise TimeoutError(expression)
+
+        def wait_for_job(kind):
+            # Generation and Overview share queue buttons. A previous job can
+            # still be visible while the new enqueue request is in flight.
+            job = page.locator('#jobbox').filter(has=page.locator('h2', has_text=kind + ' · #'))
+            job.locator('.badge', has_text='complete').wait_for(timeout=45000)
+
         click('existing')
-        wait()
+        wait_for_job('scan')
         click('nav:overview')
         page.get_by_text('Needs review', exact=True).last.wait_for()
         for i in (1, 2):
@@ -28,20 +42,20 @@ def browser(base):
             page.get_by_text('Take approved.', exact=False).wait_for()
             click('nav:overview')
         click('render')
-        wait()
+        wait_for_job('render')
         click('nav:overview')
         click('assemble')
-        wait()
+        wait_for_job('assemble')
         click('nav:review')
-        page.wait_for_function('Number.isFinite(document.querySelector("#track")?.duration)')
+        wait_for_audio('Number.isFinite(document.querySelector("#track")?.duration)')
         page.fill('#seek', '0:02')
         click('seek')
         page.locator('#now').filter(has_text='002-01').wait_for()
         click('play')
-        page.wait_for_function('document.querySelector("#track").currentTime>2.1')
+        wait_for_audio('document.querySelector("#track").currentTime>2.1')
         click('nav:master')
         page.locator('#mix button[type=submit]').click()
-        wait()
+        wait_for_job('master')
         click('nav:master')
         page.get_by_text('Audiobook.m4b', exact=True).wait_for()
         for v in ('voices', 'generate', 'script', 'review', 'pace', 'settings', 'overview'):

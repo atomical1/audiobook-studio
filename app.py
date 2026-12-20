@@ -1,5 +1,6 @@
 """Audiobook Studio • local API and durable single-consumer queue."""
-import contextlib, threading, os, sys, subprocess, time, shutil, json, zipfile, io, fcntl, re, importlib.util
+import contextlib, threading, os, sys, subprocess, shutil, json, zipfile, io, re, importlib.util
+from importlib.machinery import PathFinder
 from typing import Literal
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, Form, Request
@@ -7,44 +8,117 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
 import store as s
+from engine.studio_platform import lock_exclusive, physical_memory, CONSOLE_FLAGS
 import soundtrack as sound
 import tempfile
 ACTIVE = ('queued', 'running', 'pausing', 'stopping')
 LOG = s.mkdir(s.HOME / 'logs')
 
+def gpu_packages():
+    path = Path(os.environ.get('STUDIO_GPU_PACKAGES', ''))
+    return str(path) if path.is_absolute() and path.is_dir() else None
+
+
+def worker_env():
+    env = dict(os.environ, PYTHONUTF8='1')
+    if env.get('STUDIO_WEB_DEPS'):
+        env.pop('PYTHONPATH', None)
+    packages = gpu_packages()
+    if packages:
+        env['PYTHONPATH'] = os.pathsep.join(filter(None, [packages, env.get('PYTHONPATH')]))
+    return env
+
+
 def recover():
-    s.execute("update jobs set state='interrupted',ended=?,error='Studio exited during this job. Resume after checking the log.' where state in ('running','pausing','stopping')", s.stamp())
+    # Revoke a previous worker even if its process survived a server failure.
+    s.execute("update jobs set state='interrupted',attempt=attempt+1,ended=?,"
+              "error='Studio exited during this job. Resume after checking the log.' "
+              "where state in ('running','pausing','stopping')", s.stamp())
+
+
+def claim():
+    with s.db(True) as c:
+        row = c.execute("select id,attempt from jobs where state='queued' order by id limit 1").fetchone()
+        if row is None:
+            return None
+        i, attempt = row['id'], row['attempt'] + 1
+        c.execute("update jobs set state='running',attempt=?,started=?,ended=null,error='' "
+                  "where id=?", (attempt, s.stamp(), i))
+        return i, attempt
+
+
+def stop_worker(proc):
+    # An active encode or model load may not reach the next cooperative checkpoint.
+    try:
+        proc.wait(timeout=2)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    if os.name == 'nt':
+        taskkill = Path(os.environ['SystemRoot']) / 'System32' / 'taskkill.exe'
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run([str(taskkill), '/PID', str(proc.pid), '/T', '/F'],
+                           creationflags=CONSOLE_FLAGS, timeout=2,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        import signal
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
+def run_worker(i, attempt, stop):
+    args = [sys.executable, '-u', str(s.HERE / 'worker.py'), str(i), str(attempt)]
+    with s.safe(LOG / f'{i}.txt').open('ab') as log:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, cwd=s.HERE, env=worker_env(),
+                                creationflags=CONSOLE_FLAGS, start_new_session=os.name != 'nt')
+        while proc.poll() is None:
+            if stop.wait(0.2):
+                try:
+                    s.execute("update jobs set state='pausing' "
+                              "where id=? and attempt=? and state='running'", i, attempt)
+                finally:
+                    stop_worker(proc)
+                return 'Studio closed during this job. Resume after checking the log.'
+        return f'Job process exited ({proc.returncode}). Check the log.'
+
 
 # Only the process holding server.lock may run this queue.
 def consume(stop):
     while not stop.wait(0.35):
-        with s.db(True) as c:
-            row = c.execute("select id from jobs where state='queued' order by id limit 1").fetchone()
-            if not row:
-                continue
-            i = row[0]
-            c.execute("update jobs set state='running',started=?,ended=null,error='' where id=?", (s.stamp(), i))
+        current = claim()
+        if current is None:
+            continue
+        i, attempt = current
         try:
-            with s.safe(LOG / f'{i}.txt').open('ab') as log:
-                proc = subprocess.Popen([sys.executable, '-u', str(s.HERE / 'worker.py'), str(i)], stdout=log, stderr=subprocess.STDOUT, cwd=s.HERE, env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH' or not os.environ.get('STUDIO_WEB_DEPS')})
-                proc.wait()
-            error = f'Job process exited ({proc.returncode}). Check the log.'
+            error = run_worker(i, attempt, stop)
         except Exception as e:
             error = str(e)
-        s.execute("update jobs set state='interrupted',ended=?,error=? where id=? and state in ('running','stopping','pausing')", s.stamp(), error, i)
+        s.execute("update jobs set state='interrupted',ended=?,error=? "
+                  "where id=? and attempt=? and state in ('running','stopping','pausing')",
+                  s.stamp(), error, i, attempt)
+
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
-    s.init()
     with s.safe(s.HOME / 'server.lock').open('a') as f:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_exclusive(f)
+        s.init()
         recover()
         stop = threading.Event()
         thread = threading.Thread(target=consume, args=(stop,), daemon=True)
         thread.start()
-        yield
-        stop.set()
-        thread.join(2)
+        try:
+            yield
+        finally:
+            stop.set()
+            # Keep the exclusive server lock until the queue has stopped.
+            thread.join()
+
+
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.middleware('http')
@@ -65,6 +139,37 @@ async def local(req: Request, call_next):
 
 class Model(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+
+class Preferences(Model):
+    theme: Literal['light', 'dark'] | None = None
+    book: str | None = None
+    mix: dict[str, str | float | bool] | None = None
+
+
+@app.get('/api/preferences')
+def preferences():
+    values = {row['key']: json.loads(row['value'])
+              for row in s.query('select key, value from preferences')}
+    return dict(theme=values.pop('theme', ''), mixes=values)
+
+
+@app.post('/api/preferences')
+def save_preferences(change: Preferences):
+    # The private desktop port changes on restart. Keep editor state with
+    # the library, independently of the production revision and job queue.
+    updates = []
+    if change.theme is not None:
+        updates.append(('theme', s.dumps(change.theme)))
+    if change.book is not None or change.mix is not None:
+        if not change.book or change.mix is None:
+            raise ValueError('Include the project and its mix settings together.')
+        s.one('select id from projects where id=?', change.book)
+        updates.append((change.book, s.dumps(change.mix)))
+    with s.db(True) as conn:
+        conn.executemany('insert or replace into preferences(key, value) values(?, ?)', updates)
+    return preferences()
+
 
 class Job(Model):
     kind: Literal['scan', 'render', 'benchmark', 'design', 'clone', 'partial', 'assemble', 'preview', 'master']
@@ -181,7 +286,14 @@ def system():
         gpu = dict(name=gpu[0], usage=int(gpu[1]), used=int(gpu[2]), total=int(gpu[3]))
     except Exception:
         gpu = None
-    return dict(root=str(s.ROOT), free=shutil.disk_usage(s.HOME).free, ram=os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE'), cpu=os.cpu_count(), gpu=gpu, python=sys.version.split()[0], tools={k: bool(shutil.which(k)) for k in ('ffmpeg', 'ffprobe', 'sox')}, modules={k: bool(importlib.util.find_spec(k)) for k in ['torch', 'transformers', 'qwen_tts', 'flash_attn', 'soundfile']})
+    packages = gpu_packages()
+    modules = {
+        name: importlib.util.find_spec(name) is not None or (
+            packages is not None and PathFinder.find_spec(name, [packages]) is not None
+        )
+        for name in ('torch', 'transformers', 'qwen_tts', 'flash_attn', 'soundfile')
+    }
+    return dict(root=str(s.ROOT), free=shutil.disk_usage(s.HOME).free, ram=physical_memory(), cpu=os.cpu_count(), gpu=gpu, python=sys.version.split()[0], tools={k: bool(shutil.which(k)) for k in ('ffmpeg', 'ffprobe', 'sox')}, modules=modules)
 
 def shelf():
     folder=s.safe('books')
@@ -239,7 +351,7 @@ def health(pid:str):
             if not cue['muted']:
                 try:
                     sound.check_source(pid,cue)
-                except (ValueError,OSError,s.subprocess.SubprocessError):
+                except (ValueError,OSError,subprocess.SubprocessError):
                     missing.append('Check sound • '+cue['name'])
     for x in s.query('select path from takes where p=?',pid):
         if x['path'] not in used:
@@ -312,18 +424,29 @@ def import_book(file: UploadFile | None=None, title: str=Form(''), text: str=For
 @app.get('/api/books/{pid}')
 def dashboard(pid: str):
     b = s.load(pid)
-    rs = s.status(b)
+    voices = s.voices()
+    available = {v['id']: v['hash'] for v in voices if v['available']}
+    hashes = {role: available.get(voice) for role, voice in b['cast'].items()}
+    rs = s.status(b, vh=hashes)
     chapters = []
     for n, xs in rs.items():
         complete = sum((bool(x['take']) for x in xs))
         bad = sum((x['status'] == 'review' or bool(x['flag']) or x['replacement_failed'] for x in xs))
-        chapters.append(dict(n=int(n), name=str(b['chapters'][n].get('name') or ''), total=len(xs), done=complete, bad=bad, inferred=sum((x['inferred'] for x in xs)), bytes=sum((s.safe(x['path']).stat().st_size for x in xs if x['take'])), estimated=sum((len(x['text'].split()) * 19200 for x in xs if not x['take']))))
+        missing = {x['role'] for x in xs if not x['take'] and not s.silent(x)
+                   and not hashes.get(x['role'])}
+        chapters.append(dict(
+            n=int(n), name=str(b['chapters'][n].get('name') or ''), total=len(xs),
+            done=complete, bad=bad, unassigned=sorted(missing),
+            inferred=sum(x['inferred'] for x in xs),
+            bytes=sum(s.safe(x['path']).stat().st_size for x in xs if x['take']),
+            estimated=sum(len(x['text'].split()) * 19200 for x in xs if not x['take'])
+        ))
     b['roles'] = s.roles(b)
     b['chapters'] = chapters
     b.pop('reviewed')
     b['assets'] = [dict(x, meta={k: v for k, v in x['meta'].items() if k != 'markers'}) for x in s.assets(pid)]
     b['history'] = s.query('select rev,at,note from history where p=? order by rev desc', pid)
-    b['voices'] = s.voices()
+    b['voices'] = voices
     return b
 
 @app.get('/api/books/{pid}/plan')
@@ -385,7 +508,7 @@ def reference(file: UploadFile | None=None, name: str=Form(...), script: str=For
     d = s.reference_dir(name.strip()[:90] or 'Reference')
     wav = d / 'reference.wav'
     s.convert(source, '-vn', '-ss', str(start), '-t', str(end - start if end else 30), '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', wav)
-    (d / 'reference.txt').write_text(script.strip() + '\n')
+    (d / 'reference.txt').write_text(script.strip() + '\n', encoding='utf8')
     return s.addvoice(name.strip()[:90] or 'Reference', wav, script.strip(), source=s.rel(source), parent=parent)
 
 @app.get('/api/voices/{v}/export')

@@ -1,17 +1,16 @@
 """Local index and immutable media adapter."""
-import sys, os, json, sqlite3, re, uuid, zlib, time, contextlib, zipfile, functools, wave, subprocess, posixpath
+import os, json, sqlite3, re, uuid, zlib, time, contextlib, zipfile, functools, wave, subprocess, posixpath
+from contextvars import ContextVar
 from pathlib import Path
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
 from urllib.parse import unquote
 import numpy as np
+from engine import speech as book, pacing
+from engine.speech import normalize
+from engine.studio_platform import CONSOLE_FLAGS
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / 'engine'))
-import heirs_full_book as book
-import heirs_nuanced_all as pacing
-import heirs_batch as batch
-import heirs_master_audiobook as mastering
-from heirs_finish_5_10 import normalize
 ROOT = Path(os.environ.get('STUDIO_ROOT', '~/audiobook-project')).expanduser().resolve()
 ROOT.mkdir(exist_ok=True, parents=True)
 
@@ -22,7 +21,8 @@ def safe(p):
     return p
 
 def rel(p):
-    return str(safe(p).relative_to(ROOT))
+    # Asset IDs and migrated Studio 1.2 databases use slash-separated paths.
+    return safe(p).relative_to(ROOT).as_posix()
 
 def mkdir(p):
     safe(p).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -54,13 +54,12 @@ def output_dir(b, job):
              'preview':'preview', 'master':'master', 'clone':'test', 'benchmark':'benchmark'}
     return fresh_dir(ROOT / 'output' / label_path(b['title']),
                      f"{group[job['kind']]}-{job['id']:04d}")
-book.ROOT = ROOT
-PLAN = safe(Path('scripts') / book.VOICE_SCRIPT.name)
+PLAN_NAME = 'Heirs_of_the_Force_Full_Voice_Script.json'
+PLAN = safe(Path('scripts') / PLAN_NAME)
 if not PLAN.is_file():
-    PLAN = safe(book.VOICE_SCRIPT.name)
-book.VOICE_SCRIPT = PLAN
-LEGACY = book.OUT = safe('output/heirs_full_book')
-RENDERER = book.digest(Path(book.__file__).read_bytes())
+    PLAN = safe(PLAN_NAME)
+LEGACY = safe('output/heirs_full_book')
+RENDERER = book.RENDERER
 RATE = book.RATE
 GAPS = {'within a sentence': 55, 'dialogue to attribution': 75, 'attribution to resumed dialogue': 75, 'sentence or ordinary transition': 150, 'speaker change': 200, 'question response': 250, 'new narration paragraph': 250, 'interruption': 50}
 
@@ -87,6 +86,23 @@ def digest(x):
 def stamp():
     return round(time.time(), 3)
 
+
+class StaleAttempt(Exception):
+    """A recovered or replaced worker must not publish results."""
+
+
+_attempt = ContextVar('worker_attempt', default=None)
+
+
+@contextlib.contextmanager
+def worker_attempt(job_id, attempt):
+    token = _attempt.set((job_id, attempt))
+    try:
+        yield
+    finally:
+        _attempt.reset(token)
+
+
 @contextlib.contextmanager
 def db(write=False):
     c = sqlite3.connect(safe(HOME / 'index.sqlite'), timeout=30)
@@ -94,6 +110,14 @@ def db(write=False):
     try:
         if write:
             c.execute('begin immediate')
+            # Check ownership under the write lock for every worker mutation,
+            # including choices, projects and assets, not just final job state.
+            owner = _attempt.get()
+            if owner is not None and not c.execute(
+                "select 1 from jobs where id=? and attempt=? "
+                "and state in ('running','pausing','stopping')", owner
+            ).fetchone():
+                raise StaleAttempt
         yield c
         c.commit()
     finally:
@@ -116,7 +140,7 @@ def execute(sql, *args):
 def init():
     for name in FOLDERS:
         mkdir(ROOT / name)
-    defaults = json.loads((HERE / 'examples/speaker_colors.json').read_text())
+    defaults = json.loads((HERE / 'examples/speaker_colors.json').read_text(encoding='utf8'))
     with db() as c:
         c.executescript('''
         PRAGMA journal_mode=WAL;
@@ -127,11 +151,16 @@ def init():
         CREATE INDEX IF NOT EXISTS take_idx ON takes(p,ch,clip,key);
         CREATE TABLE IF NOT EXISTS choices(p TEXT,key TEXT,take INTEGER,at REAL,how TEXT,PRIMARY KEY(p,key));
         CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY,p TEXT,key TEXT,take INTEGER,at REAL,how TEXT);
-        CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,p TEXT,rev INTEGER,kind TEXT,state TEXT,opts TEXT,stats TEXT,created REAL,started REAL,ended REAL,error TEXT);
+        CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,p TEXT,rev INTEGER,kind TEXT,state TEXT,opts TEXT,stats TEXT,created REAL,started REAL,ended REAL,error TEXT,attempt INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,p TEXT,kind TEXT,path TEXT,name TEXT,at REAL,meta TEXT);
+        CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS speaker_colors(role TEXT PRIMARY KEY, color TEXT UNIQUE NOT NULL);
-        PRAGMA user_version=1;
         ''')
+        c.execute('begin immediate')
+        if 'attempt' not in {row['name'] for row in c.execute('pragma table_info(jobs)')}:
+            c.execute('alter table jobs add column attempt integer not null default 0')
+        if c.execute('pragma user_version').fetchone()[0] < 2:
+            c.execute('pragma user_version=2')
         c.executemany('insert or ignore into speaker_colors values(?,?)', defaults.items())
 
 def speaker_colors(names):
@@ -303,7 +332,8 @@ def getasset(pid, aid, kind=None):
     return safe(x['path'])
 
 def run(*args, timeout=3600):
-    r = subprocess.run(list(map(str, args)), capture_output=True, timeout=timeout)
+    r = subprocess.run(list(map(str, args)), capture_output=True, timeout=timeout,
+                       creationflags=CONSOLE_FLAGS)
     if r.returncode:
         raise ValueError(r.stderr.decode(errors='replace')[-1200:] or 'Media processing failed')
     return r.stdout
@@ -406,7 +436,7 @@ def valid(t):
     try:
         f = safe(t['path'])
         st = f.stat()
-        if not t['hash'] or pcmhash(str(f), (st.st_ctime_ns, st.st_mtime_ns, st.st_size)) != t['hash']:
+        if not t['hash'] or pcmhash(str(f), (st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size)) != t['hash']:
             return False
         if t['origin'] in ('legacy', 'narrator A'):
             md = read(f.with_suffix('.json'))
@@ -416,7 +446,7 @@ def valid(t):
             if t['origin'] == 'legacy':
                 sp = safe(f.parent / 'signature.json')
                 s = sp.stat()
-                if signature(str(sp), s.st_ctime_ns) != f.parent.name:
+                if signature(str(sp), (s.st_ino, s.st_ctime_ns, s.st_mtime_ns, s.st_size)) != f.parent.name:
                     return False
         return True
     except (ValueError, OSError, EOFError, wave.Error, KeyError, TypeError, AttributeError):
@@ -425,7 +455,7 @@ def valid(t):
 # Integrity comes from the WAV and sidecar. SQLite stores paths and choices.
 def status(b, n=None, vh=None):
     vh = vhash(b) if vh is None else vh
-    allrows = query('select t.*,coalesce(c.take=t.id,0) chosen,c.how,c.at decision from takes t left join choices c on c.p=t.p and c.key=t.key where t.p=?' + (' and t.ch=?' if n else '') + ' order by chosen desc,t.accepted desc,t.id desc', *([b['id'], n] if n else [b['id']]))
+    allrows = query('select t.*,c.take choice,coalesce(c.take=t.id,0) chosen,c.how,c.at decision from takes t left join choices c on c.p=t.p and c.key=t.key where t.p=?' + (' and t.ch=?' if n else '') + ' order by chosen desc,t.accepted desc,t.id desc', *([b['id'], n] if n else [b['id']]))
     idx = {}
     for t in allrows:
         idx.setdefault(t['key'], []).append(t)
@@ -435,7 +465,11 @@ def status(b, n=None, vh=None):
         rows = []
         for i, x in enumerate(xs):
             ts = idx.get(speechkey(b, ch, x, vh), [])
-            winner = next((t for t in ts if (t['chosen'] or t['accepted']) and valid(t)), None)
+            # Only a book without a selection can default to a verified take.
+            # A missing selection must block mastering until explicitly replaced.
+            winner = next((t for t in ts
+                           if (t['chosen'] or (t['choice'] is None and t['accepted']))
+                           and valid(t)), None)
             gap, why = transition(b, ch, xs, i)
             flag = b['flags'].get(ch + '/' + x['id'], '')
             rows.append(dict(x, ms=gap, why=why, replacement_failed=bool(winner and any((not t['accepted'] and t['id'] > winner['id'] and (t['origin'] == 'studio') and (t['at'] > max(winner['at'], winner['decision'] or 0)) for t in ts))), take=winner and winner['id'], heard=json.loads(winner['meta']).get('heard', '') if winner else '', status='verified' if winner else 'review' if ts else 'missing', flag=flag, inferred=b['inferred'] and ch + '/' + x['id'] not in b['reviewed'], path=winner and winner['path'], hash=winner and winner['hash']))
@@ -495,7 +529,7 @@ def scan(b, job=-1):
             try:
                 safe(ROOT / 'output/narrator_only')
                 # The legacy format has no per-role hashes. Bind once to the import references.
-                folder = pacing.legacy_chapter_one(items)
+                folder = pacing.legacy_chapter_one(ROOT, items)
                 if not b.get('chapter_one_binding'):
                     b['chapter_one_binding'] = {r: vh[r] for r in {x['role'] for x in items}}
                 folders.append((2, safe(folder), [x for x in items if b['chapter_one_binding'].get(x['role']) == vh[x['role']]], 'narrator A'))
@@ -522,7 +556,7 @@ def scan(b, job=-1):
                 goodmap = {x['id']: x for x in good}
                 log = safe(base / 'attempts.jsonl')
                 if log.exists():
-                    for line in log.read_text(errors='replace').splitlines():
+                    for line in log.read_text(encoding='utf8', errors='replace').splitlines():
                         try:
                             row = json.loads(line)
                             x = row['item']
@@ -541,7 +575,7 @@ def scan(b, job=-1):
                     continue
                 try:
                     markers = []
-                    for line in safe(f).read_text().splitlines():
+                    for line in safe(f).read_text(encoding='utf8').splitlines():
                         sec, i, r, t = line.split('\t', 3)
                         if byid[i]['role'] != r or byid[i]['text'] != t:
                             raise ValueError()

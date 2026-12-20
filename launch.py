@@ -1,13 +1,12 @@
 """WSL entry point. Keep optional web packages outside the existing Qwen environment."""
 import argparse
 from pathlib import Path
-import sys, os, shutil, subprocess, tempfile, socket, time, threading
+import sys, os, shutil, subprocess, tempfile, time
 
 APP = Path(__file__).resolve().parent
 PYTHON = sys.executable
 WEB = APP / ".web-packages"
 CHECK = """from importlib.metadata import version
-from importlib.util import find_spec
 import fastapi, uvicorn, starlette, pydantic, multipart
 assert hasattr(pydantic.BaseModel, "model_dump")
 assert tuple(map(int,version("starlette").split(".")[:2])) >= (0,39)
@@ -53,7 +52,7 @@ def main():
         print("Start with bash start.sh")
         return
     if a.test:
-        os.execve(PYTHON,[PYTHON,"-m","unittest","-v","tests.test_studio"],web_env())
+        os.execve(PYTHON,[PYTHON,"-m","unittest","discover","-v"],web_env())
     if a.demo:
         os.environ["STUDIO_ROOT"] = tempfile.mkdtemp(prefix="studio-tones-")
         import store

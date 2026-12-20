@@ -1,8 +1,10 @@
 """Verified sample-accurate chapter assembly and versioned mastering."""
-import json, wave, shutil, tempfile, subprocess
+import json, wave, shutil, tempfile
 import store as s
 import soundtrack
-from store import RATE, book, mastering, Path
+from pathlib import Path
+from engine import mastering, speech as book
+from store import RATE
 
 def disk(path, need):
     if shutil.disk_usage(path).free < need + 32000000:
@@ -25,19 +27,19 @@ def waveout(path):
     return w
 
 # All positions and inserted pauses use integer frames at the engine sample rate.
-def emit(w, rows, base=0):
+def emit(write, rows, base=0):
     markers = []
     total = base
-    for i, x in enumerate(rows):
+    for x in rows:
         if not x['take']:
             continue
         gap = x['ms'] if markers else 0
         n = round(RATE * gap / 1000)
-        w.writeframesraw(bytes(2 * n))
+        write(bytes(2 * n))
         total += n
         data = pcm(x)
         markers.append(dict(id=x['id'], role=x['role'], text=x['text'], start=total / RATE, end=(total + len(data) // 2) / RATE, sample=total, ms=gap, why=x['why'], take=x['take'], heard=x['heard']))
-        w.writeframesraw(data)
+        write(data)
         total += len(data) // 2
     if not markers:
         raise ValueError('There are no verified clips in this chapter yet.')
@@ -48,10 +50,10 @@ def chapter(b, n, rows, folder, partial):
         checkrows(rows)
     path = folder / f"Chapter_{n:02d}{('_partial' if partial else '')}.wav"
     with waveout(path) as w:
-        marks, total = emit(w, rows)
+        marks, total = emit(w.writeframesraw, rows)
     timing = path.with_name(path.stem + '_timing.tsv')
     gaps = path.with_name(path.stem + '_gaps.tsv')
-    with timing.open('w') as f, gaps.open('w') as g:
+    with timing.open('w', encoding='utf8') as f, gaps.open('w', encoding='utf8') as g:
         print('previous_id\tnext_id\tgap_ms\ttype', file=g)
         for i, m in enumerate(marks):
             print(f"{m['start']:.6f}", m['id'], m['role'], ' '.join(m['text'].split()), file=f, sep='\t')
@@ -100,8 +102,14 @@ def spans(b, o, index, seconds, offset):
         out.append((start, stop, max(0.05, float(c.get('fade_in_seconds', 2.5))), max(0.05, float(c.get('fade_out_seconds', 3.5)))))
     return out
 
+def speech_input(path):
+    # Whole books can exceed the 32-bit RIFF chunk size. The scratch file is
+    # the exact 16-bit little-endian mono sample stream used by emit().
+    return ['-f', 's16le', '-ar', str(RATE), '-ac', '1', '-i', path]
+
+
 def encode(b, o, dry, meta, duration, out, temp, index, offset, stems):
-    args = ['-i', dry, '-f', 'ffmetadata', '-i', meta]
+    args = speech_input(dry) + ['-f', 'ffmetadata', '-i', meta]
     num = 2
     vf = f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,loudnorm=I={o['speech']}:TP=-2:LRA=11,aresample=48000"
     if o['music'] or True in stems:
@@ -156,7 +164,7 @@ def encode(b, o, dry, meta, duration, out, temp, index, offset, stems):
         args += ['-map', f'{num}:v:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic']
     args += ['-map_metadata', '1', '-map_chapters', '1', '-t', f'{duration:.6f}', '-metadata', 'title=' + b['title'], '-metadata', 'artist=' + b['author'], '-metadata', 'album=' + (b['series'] or b['title']), '-metadata', 'genre=Audiobook', '-ar', '48000', '-ac', '2']
     if out.suffix == '.wav':
-        args += ['-c:a', 'pcm_s16le']
+        args += ['-c:a', 'pcm_s16le', '-rf64', 'auto']
     elif out.suffix == '.mp3':
         args += ['-c:a', 'libmp3lame', '-b:a', '192k', '-id3v2_version', '3']
     else:
@@ -174,7 +182,10 @@ def build(b, o, kind, folder, check):
         if kind != 'partial':
             checkrows(rows[n])
     size = sum((s.safe(x['path']).stat().st_size for xs in rows.values() for x in xs if x['path']))
-    disk(folder, int(size * (6 if o['format'] == 'wav' and kind == 'master' else 2)) + sum((s.getasset(pid, o[k], 'music').stat().st_size * 20 for k in ('music', 'action') if o[k])))
+    multiplier = 6 if o['format'] == 'wav' and kind == 'master' else 2
+    if o['dry'] and kind in ('master', 'preview'):
+        multiplier += 1
+    disk(folder, size * multiplier + sum((s.getasset(pid, o[k], 'music').stat().st_size * 20 for k in ('music', 'action') if o[k])))
     if kind in ('partial', 'assemble'):
         for i, n in enumerate(nums):
             check(phase='Assembling', chapter=n, done=i, total=len(nums))
@@ -185,11 +196,11 @@ def build(b, o, kind, folder, check):
     heads = {a['meta']['ch']: a for a in s.assets(pid, 'heading')}
     with tempfile.TemporaryDirectory(dir=folder) as d:
         temp = Path(d)
-        dry = temp / 'speech.wav'
+        dry = temp / 'speech.s16le'
         marks = []
         total = 0
         index = {}
-        with waveout(dry) as w:
+        with dry.open('wb') as w:
             for i, n in enumerate(nums):
                 check(phase='Assembling speech', chapter=n, done=i, total=len(nums))
                 start = total
@@ -200,32 +211,35 @@ def build(b, o, kind, folder, check):
                     data = book.read_pcm(s.safe(h['path']))
                     if book.digest(data) != h['meta']['hash']:
                         raise ValueError('Announcement changed.')
-                    w.writeframesraw(data)
-                    w.writeframesraw(bytes(RATE))
+                    w.write(data)
+                    w.write(bytes(RATE))
                     total += len(data) // 2 + RATE // 2
-                ms, total = emit(w, rows[n], total)
+                ms, total = emit(w.write, rows[n], total)
                 index[n] = {m['id']: m for m in ms}
                 if i < len(nums) - 1:
                     gap = round(o['gap'] * RATE)
-                    w.writeframesraw(bytes(2 * gap))
+                    w.write(bytes(2 * gap))
                     total += gap
                 marks.append((n, start, total))
         offset = 0
         if preview:
             src = dry
-            dry = temp / 'selection.wav'
+            dry = temp / 'selection.s16le'
             a = round(o['start'] * RATE)
             total = min(total - a, round(o['length'] * RATE))
             if total <= 0:
                 raise ValueError('Preview begins after the chapter ends.')
-            with wave.open(str(src)) as f, waveout(dry) as w:
-                f.setpos(a)
-                w.writeframes(f.readframes(total))
+            with src.open('rb') as f:
+                f.seek(2 * a)
+                dry.write_bytes(f.read(2 * total))
+            src.unlink()
             offset = a / RATE
             marks = [(nums[0], 0, total)]
+        if dry.stat().st_size != 2 * total:
+            raise ValueError('Incomplete speech data.')
         seconds = total / RATE
         meta = temp / 'chapters.ffmeta'
-        meta.write_text(';FFMETADATA1\n' + ''.join((f'[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={a}\nEND={z}\ntitle=Chapter {n}\n' for n, a, z in marks)))
+        meta.write_text(';FFMETADATA1\n' + ''.join((f'[CHAPTER]\nTIMEBASE=1/{RATE}\nSTART={a}\nEND={z}\ntitle=Chapter {n}\n' for n, a, z in marks)), encoding='utf8', newline='\n')
         out = temp / (f'Preview_{nums[0]:02}.m4a' if preview else 'Audiobook.' + o['format'])
         check(phase='Mixing and encoding')
         events=soundtrack.schedule(b,o,index,seconds,offset)
@@ -237,6 +251,14 @@ def build(b, o, kind, folder, check):
             raise ValueError('Export stream or duration mismatch')
         if out.suffix in ('.m4a', '.m4b'):
             mastering.verify(out, marks, seconds)
+        if o['dry']:
+            check(phase='Saving speech')
+            disk(temp, dry.stat().st_size)
+            speech = temp / 'Speech.wav'
+            # Stream copy preserves the exact source samples and only switches
+            # from regular WAV to RF64 when the output outgrows RIFF.
+            mastering.ffmpeg(*speech_input(dry), '-c:a', 'copy', '-rf64', 'auto', speech)
+            check(phase='Checking export')
         final = folder / out.name
         out.replace(final)
         meta.replace(folder / meta.name)
@@ -244,6 +266,6 @@ def build(b, o, kind, folder, check):
         s.asset(pid, kind, final, job=o.get('job'), seconds=seconds, chapters=nums, settings=o, rev=b['rev'])
         if o['dry']:
             dest = folder / 'Speech.wav'
-            dry.replace(dest)
-            s.asset(pid, 'dry', dest, seconds=seconds)
+            speech.replace(dest)
+            s.asset(pid, 'dry', dest, job=o.get('job'), seconds=seconds)
         print(f'Verified {final.name} • {seconds:.2f} seconds', flush=True)

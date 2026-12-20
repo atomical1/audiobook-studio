@@ -84,7 +84,7 @@ def timeline(b,n):
     with tempfile.TemporaryDirectory(dir=target.parent) as td:
         tmp=Path(td)/'dry.wav'
         with mix.waveout(tmp) as w:
-            markers,total=mix.emit(w,rows)
+            markers,total=mix.emit(w.writeframesraw,rows)
         with wave.open(str(tmp),'rb') as w:
             peaks=[]
             step=max(1,math.ceil(total/6000))

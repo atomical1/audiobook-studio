@@ -1,0 +1,149 @@
+name: Windows desktop
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate versions and release notes
+        id: metadata
+        shell: bash
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          version=$(python windows/release_notes.py "$TAG" "$RUNNER_TEMP/release")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - name: Stage private Python and media tools
+        run: |
+          python windows/stage.py
+          Add-Content $env:GITHUB_PATH "$PWD\desktop\bundle\tools"
+      - run: python -m pip install -r tested.lock
+      - run: python -m unittest discover -v
+      - run: python -m tests.ui_check
+      - run: python -m playwright install chromium
+      - run: python -m tests.ui_check --browser
+      - run: python -m tests.desktop_check --bundle
+      - run: cargo test --locked
+        working-directory: desktop
+      - name: Package the Windows installer
+        working-directory: desktop
+        run: npx --yes @tauri-apps/cli@2.13.1 build --ci
+      - name: Select the installer for testing and distribution
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          $files = @(Get-ChildItem desktop/target/release/bundle/nsis -File -Filter '*.exe')
+          if ($files.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $installer = Join-Path $env:RUNNER_TEMP "release/Audiobook-Studio-$env:VERSION-windows-x64.exe"
+          Move-Item -LiteralPath $files[0].FullName -Destination $installer
+          "INSTALLER=$installer" >> $env:GITHUB_ENV
+      - name: Sign tagged builds when a certificate is configured
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        id: sign
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (!$env:WINDOWS_CERTIFICATE_BASE64 -and !$env:WINDOWS_CERTIFICATE_PASSWORD) {
+            "signed=false" >> $env:GITHUB_OUTPUT
+            return
+          }
+          if (!$env:WINDOWS_CERTIFICATE_BASE64 -or !$env:WINDOWS_CERTIFICATE_PASSWORD) {
+            throw 'Configure both Windows signing secrets'
+          }
+          $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64),
+            $env:WINDOWS_CERTIFICATE_PASSWORD)
+          try {
+            $signature = Set-AuthenticodeSignature -FilePath $env:INSTALLER -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Installer signing or timestamp failed. $($signature.StatusMessage)"
+            }
+          } finally {
+            $certificate.Dispose()
+          }
+          "signed=true" >> $env:GITHUB_OUTPUT
+      - name: Install and smoke test the packaged application
+        shell: pwsh
+        run: ./windows/smoke.ps1 -Installer $env:INSTALLER
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Audiobook-Studio-Windows-x64
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  publish:
+    needs: windows
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Audiobook-Studio-Windows-x64
+      - name: Publish the tested installer and matching changelog entry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.windows.outputs.signed }}
+        run: |
+          export GH_REPO="$GITHUB_REPOSITORY"
+          tag="$GITHUB_REF_NAME"
+          installer="Audiobook-Studio-${tag#v}-windows-x64.exe"
+          test -s "$installer"
+          test -s notes.md
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          preview=true
+          if [[ "$SIGNED" == true ]]; then
+            preview=false
+          else
+            sed -i '1i **Unsigned Windows preview for testing.**\n' notes.md
+          fi
+          # A failed upload can leave a draft. Retry it without changing a published release.
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "Release $tag already exists" >&2
+              exit 1
+            fi
+          else
+            gh release create "$tag" --draft --verify-tag --title "Audiobook Studio $tag" --notes-file notes.md
+          fi
+          gh release upload "$tag" "$installer" --clobber
+          gh release edit "$tag" --verify-tag --notes-file notes.md --prerelease="$preview" --draft=false

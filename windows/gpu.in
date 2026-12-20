@@ -1,0 +1,7 @@
+# Windows x64 CPython 3.12, CUDA 12.8 including Blackwell
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+qwen-tts==0.1.1
+numpy==2.3.5
+transformers==4.57.3
+huggingface-hub>=0.34,<1

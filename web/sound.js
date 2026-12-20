@@ -411,4 +411,3 @@ function makeDesk(panel,chapter,base,ep,data,library){
  return self
 
 }
-if(typeof window.addEventListener==="function")window.addEventListener("beforeunload",e=>{if(desk?.dirty){e.preventDefault();e.returnValue=""}})

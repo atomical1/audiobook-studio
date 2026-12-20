@@ -1,25 +1,20 @@
-#!/usr/bin/env python3
-"""Native Qwen batch benchmark and resumable full-book production."""
-import argparse
-import fcntl
+"""Native Qwen batch generation and local throughput benchmarking."""
 import json
 import os
-import time
-from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
+import time
 
-import heirs_full_book as book
+from . import speech as book
 
 
-def batch_worker(conn, refs, mode):
+def batch_worker(conn, refs):
     try:
         import torch
         from qwen_tts import Qwen3TTSModel
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA unavailable")
         model = Qwen3TTSModel.from_pretrained(
-            book.MODEL, device_map="cuda:0", dtype=torch.bfloat16,
+            book.model_source(book.MODEL), device_map="cuda:0", dtype=torch.bfloat16,
             attn_implementation="sdpa")
         prompts = {}
         # Do reference encoding before reporting readiness, so benchmarking
@@ -155,15 +150,15 @@ def sample(plans, numbers):
 
 
 def benchmark(engine, refs, items, hear, root, timeout):
-    sig = dict(items=items, voice_hashes={r:book.voice_hash(refs[r]) for r in sorted(refs)},
+    sig = dict(items=items, voice_hashes={r: book.voice_hash(refs[r]) for r in sorted(refs)},
                model=book.MODEL, script=book.digest(Path(__file__).read_bytes()),
-               torch_and_qwen_settings="SDPA-original-bfloat16", sizes=[1,2,4,8])
+               torch_and_qwen_settings="SDPA-original-bfloat16", sizes=[1, 2, 4, 8])
     key = book.digest(json.dumps(sig, sort_keys=True).encode())[:12]
     out = root / "batch_benchmark" / key
     out.mkdir(parents=True, exist_ok=True)
     summary = out / "summary.json"
     if summary.is_file():
-        cached = json.loads(summary.read_text())
+        cached = json.loads(summary.read_text(encoding="utf8"))
         if cached.get("signature") == sig and "selected_size" in cached:
             print("Using prior benchmark:", summary, flush=True)
             return cached
@@ -190,20 +185,21 @@ def benchmark(engine, refs, items, hear, root, timeout):
             for key2 in ("qwen_seconds", "verification_seconds"):
                 totals[key2] += stats[key2]
             totals["peak_reserved_gib"] = max(totals["peak_reserved_gib"], stats["peak_reserved_gib"])
-            print(f"  {len(rows)}/{len(items)} tested, {sum(not row['reason'] for row in rows)} passed", flush=True)
+            print(
+                f"  {len(rows)}/{len(items)} tested, {sum(not row['reason'] for row in rows)} passed", flush=True)
         wall = time.perf_counter()-start
         passed = sum(not row["reason"] for row in rows)
         r = dict(size=size, tested=len(items), passed=passed, wall_seconds=wall,
                  accepted_per_second=passed/max(wall, .001), **totals)
         results.append(r)
         book.save_json(d/"results.json", dict(summary=r, clips=rows))
-    baseline = next((r for r in results if r["size"]==1 and "wall_seconds" in r), None)
+    baseline = next((r for r in results if r["size"] == 1 and "wall_seconds" in r), None)
     if not baseline:
         raise RuntimeError("Sequential benchmark failed; check Qwen before rendering.")
     # Require at least the baseline pass count and 90% of all sampled clips.
     eligible = [r for r in results if "wall_seconds" in r and
                 r["passed"] >= baseline["passed"] and r["passed"] >= .90*len(items)]
-    winner = max(eligible, key=lambda r:r["accepted_per_second"]) if eligible else baseline
+    winner = max(eligible, key=lambda r: r["accepted_per_second"]) if eligible else baseline
     if winner["accepted_per_second"] < 1.05*baseline["accepted_per_second"]:
         winner = baseline
     for r in results:
@@ -219,135 +215,3 @@ def benchmark(engine, refs, items, hear, root, timeout):
     book.save_json(summary, result)
     print("Benchmark report:", summary, flush=True)
     return result
-
-
-def render_chapter(base, items, engine, hear, size, timeout):
-    pending = [x for x in items if not book.cached(base, x)]
-    completed = len(items)-len(pending)
-    failed = []
-    counts = Counter()
-    start = time.perf_counter()
-    qwen = verify = 0.
-    attempts = base / "attempts.jsonl"
-
-    active_size = size
-
-    def run_group(group, tries=0):
-        nonlocal completed, qwen, verify, active_size
-        # Unique take names preserve diagnostic audio, even on interrupted runs.
-        paths = [base/"takes"/f"{x['id']}-{time.time_ns()}.wav" for x in group]
-        rows, stats = evaluate(engine, group, paths, hear, timeout if len(group)>1 else min(timeout,60))
-        qwen += stats["qwen_seconds"]
-        verify += stats["verification_seconds"]
-        counts[len(group)] += 1
-        rejected = []
-        for row, p in zip(rows, paths):
-            item = row["item"]
-            with attempts.open("a", encoding="utf8") as log:
-                print(json.dumps(row, ensure_ascii=False), file=log)
-            if row["reason"]:
-                rejected.append(item)
-                print("  Retry", item["id"], row["reason"], flush=True)
-                continue
-            f = base/(item["id"]+".wav")
-            row["hash"] = book.digest(book.read_pcm(p))
-            p.replace(f)
-            book.save_json(f.with_suffix(".json"), row)
-            completed += 1
-        print(f"[{completed}/{len(items)}] batch {len(group)} | "
-              f"{stats['qwen_seconds']:.1f}s Qwen | {len(group)-len(rejected)} accepted", flush=True)
-        if not rejected:
-            return
-        if len(group)>1:
-            if len(rejected)==len(group) and all(row["seconds"]==0 for row in rows):
-                active_size = min(active_size, max(1,len(group)//2))
-                print(f"  Reducing subsequent batch size to {active_size}", flush=True)
-            # Retry failed rows in halves, then individually when required.
-            retry_size = max(1,len(group)//2)
-            for g in batches(rejected,retry_size):
-                run_group(g)
-        elif tries<2:
-            run_group(rejected, tries+1)
-        else:
-            failed.extend(x["id"] for x in rejected)
-    pending = ordered(pending)
-    offset = 0
-    while offset < len(pending):
-        group = pending[offset:offset+active_size]
-        run_group(group)
-        offset += len(group)
-    wall = time.perf_counter()-start
-    metrics = dict(total=len(items), reused=len(items)-len(pending),
-                   newly_accepted=completed-(len(items)-len(pending)), failed=failed,
-                   wall_seconds=wall, qwen_seconds=qwen, verification_seconds=verify,
-                   batch_calls=dict(counts))
-    book.save_json(base/"batch_metrics.json", metrics)
-    return metrics
-
-
-def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--chapter", nargs="+", default=["6-10"])
-    p.add_argument("--batch-size", choices=("auto","1","2","4","8"), default="auto")
-    p.add_argument("--benchmark-only", action="store_true")
-    p.add_argument("--pause-ms",type=int,default=60)
-    p.add_argument("--timeout",type=int,default=120)
-    args=p.parse_args()
-    if not 0<=args.pause_ms<=5000 or args.timeout<10:
-        p.error("Invalid pause or timeout")
-    try:
-        numbers=book.parse_chapters(args.chapter)
-    except ValueError as e:
-        p.error(str(e))
-    plans=book.load_plans()
-    roles={x["role"] for n in numbers for x in plans[n]}
-    refs=book.references(roles)
-    book.OUT.mkdir(parents=True, exist_ok=True)
-    with (book.OUT/"render.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Wait for the current render before starting this one.")
-        hear=book.recognizer("gpu")
-        for role, (ref, transcript) in refs.items():
-            if book.similarity(transcript, hear(ref))<.72:
-                raise SystemExit("Check reference transcript for "+role)
-        engine=book.Engine(refs, "original", target=batch_worker)
-        try:
-            report=None
-            if args.batch_size=="auto" or args.benchmark_only:
-                report=benchmark(engine,refs,sample(plans,numbers),hear,book.OUT,args.timeout)
-            if args.benchmark_only:
-                return
-            size=report["selected_size"] if args.batch_size=="auto" else int(args.batch_size)
-            settings=SimpleNamespace(mode="original",attention="sdpa")
-            unfinished=[]
-            for n in numbers:
-                items=plans[n]
-                base,sig=book.make_base(n,items,refs,settings)
-                reused=book.reuse_matching_voices(base,items,sig)
-                print(f"Chapter {n:02d}: {len(items)} clips, batch size {size}; {reused} imported",flush=True)
-                metrics=render_chapter(base,items,engine,hear,size,args.timeout)
-                if metrics["failed"]:
-                    unfinished.append(n)
-                    print("Chapter needs review:", metrics["failed"], flush=True)
-                    continue
-                book.assemble(base,items,f"Heirs_Chapter_{n:02d}_pause_{args.pause_ms}ms",args.pause_ms)
-                if metrics["newly_accepted"]:
-                    throughput=metrics["newly_accepted"]/max(metrics["wall_seconds"],.001)
-                    print(f"Chapter {n:02d}: {throughput*60:.1f} new accepted clips/minute",flush=True)
-                    if report:
-                        baseline=next(r for r in report["results"] if r["size"]==1)
-                        speedup=throughput/max(baseline["accepted_per_second"],1e-9)
-                        print(f"  {speedup:.2f}x vs measured sequential sample (approximate)",flush=True)
-            if unfinished:
-                raise SystemExit(f"Chapters needing review: {unfinished}. Rerun to resume.")
-        finally:
-            engine.close()
-
-
-if __name__=="__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        raise SystemExit("Interrupted. Rerun the same command to resume verified clips.")

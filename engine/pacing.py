@@ -1,11 +1,8 @@
-#!/usr/bin/env python3
-"""Reassemble existing speech using contextual dialogue and narration pauses."""
-import argparse
-import fcntl
-import json
+"""Contextual dialogue pacing and verification of legacy narrator recordings."""
 import re
-from pathlib import Path
-import heirs_full_book as book
+
+from . import speech as book
+
 
 SUBJECT = (
     r"(?:he|she|they|it|jason|jacen|jaina|tenel\s+ka|raynar|luke(?:\s+skywalker)?|"
@@ -34,20 +31,6 @@ def is_dialogue_tag(previous, current):
     return (previous["role"] != "narrator" and current["role"] == "narrator"
             and previous["par"] == current["par"]
             and TAG.match(current["text"].lstrip('“”"\'')) is not None)
-
-
-def find_base(chapter, items):
-    refs = book.references({x["role"] for x in items})
-    signature = dict(model=book.MODEL, mode="original", attention="sdpa",
-                     renderer=book.digest(Path(book.__file__).read_bytes()), clips=items,
-                     voice_hashes={r: book.voice_hash(refs[r]) for r in sorted(refs)})
-    key = book.digest(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode())[:16]
-    base = book.OUT / f"chapter_{chapter:02d}" / ("sdpa-" + key)
-    if not base.is_dir():
-        raise RuntimeError("No render for the current references and settings")
-    if json.loads((base/"signature.json").read_text(encoding="utf8")) != signature:
-        raise RuntimeError("Render signature differs from current references")
-    return base
 
 
 def ending(item):
@@ -85,35 +68,10 @@ def transition(items, i):
     return 150, "sentence or ordinary transition"
 
 
-def assemble(base, items, chapter):
-    from collections import Counter
-    if not items or not all(book.cached(base,x) for x in items):
-        raise RuntimeError("Chapter still has missing or unverified clips")
-    pcm = bytearray()
-    timings = []
-    transitions = ["previous_id\tnext_id\tgap_ms\ttype"]
-    counts = Counter()
-    for i, x in enumerate(items):
-        if i:
-            gap, kind = transition(items,i)
-            counts[kind] += 1
-            pcm.extend(bytes(2 * round(book.RATE * gap / 1000)))
-            transitions.append(f"{items[i-1]['id']}\t{x['id']}\t{gap}\t{kind}")
-        timings.append(f"{len(pcm)/(2*book.RATE):.3f}\t{x['id']}\t{x['role']}\t{x['text']}")
-        pcm.extend(book.read_pcm(base/(x["id"]+".wav")))
-    name = f"Heirs_Chapter_{chapter:02d}_nuanced"
-    book.write_pcm(base/(name+".wav"), pcm)
-    (base/(name+"_timing.tsv")).write_text("\n".join(timings)+"\n",encoding="utf8")
-    (base/(name+"_gaps.tsv")).write_text("\n".join(transitions)+"\n",encoding="utf8")
-    print("Saved",base/(name+".wav"),flush=True)
-    for kind,count in sorted(counts.items()):
-        print(f"  {kind}: {count}")
-
-
-def legacy_chapter_one(items):
+def legacy_chapter_one(root, items):
     # The approved Chapter 1 narrator A was assembled by narrator_only.py.
-    root = book.ROOT / "output" / "narrator_only"
-    candidates = sorted(root.glob("*/Heirs_Chapter_01_Narrator_A.wav"),
+    directory = root / "output" / "narrator_only"
+    candidates = sorted(directory.glob("*/Heirs_Chapter_01_Narrator_A.wav"),
                         key=lambda p: p.stat().st_mtime_ns, reverse=True)
     for master in candidates:
         base = master.parent
@@ -126,57 +84,17 @@ def legacy_chapter_one(items):
             timing = master.with_name(master.stem+"_timing.tsv")
             stamps = {}
             for line in timing.read_text(encoding="utf8").splitlines():
-                stamp, ident, role, text = line.split("\t",3)
-                stamps[ident] = (round(float(stamp)*book.RATE),role,text)
+                stamp, ident, role, text = line.split("\t", 3)
+                stamps[ident] = (round(float(stamp)*book.RATE), role, text)
             for x in items:
                 start, role, text = stamps[x["id"]]
-                if (role,text)!=(x["role"],x["text"]):
+                if (role, text) != (x["role"], x["text"]):
                     raise ValueError("Clip text differs from the completed chapter")
-                data=book.read_pcm(base/(x["id"]+".wav"))
-                if pcm.find(data, max(0,2*(start-13)),2*(start+13)+len(data)) < 0:
+                data = book.read_pcm(base/(x["id"]+".wav"))
+                if pcm.find(data, max(0, 2*(start-13)), 2*(start+13)+len(data)) < 0:
                     raise ValueError("Clip audio differs from the completed chapter")
-            print("Using verified original Chapter 1 narrator A:",master,flush=True)
+            print("Using verified original Chapter 1 narrator A:", master, flush=True)
             return base
         except (OSError, ValueError, KeyError, EOFError):
             continue
     raise RuntimeError("No completed Chapter 1 narrator A render with matching verified clips was found")
-
-
-def select_base(n, items):
-    if n != 1:
-        return find_base(n,items)
-    try:
-        base = find_base(n,items)
-        if all(book.cached(base,x) for x in items):
-            return base
-    except (OSError, ValueError, RuntimeError, SystemExit):
-        pass
-    return legacy_chapter_one(items)
-
-
-def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--chapter", nargs="+", default=["1-10"])
-    args=p.parse_args()
-    try:
-        numbers=book.parse_chapters(args.chapter)
-    except ValueError as exc:
-        p.error(str(exc))
-    plans=book.load_plans()
-    book.OUT.mkdir(parents=True,exist_ok=True)
-    with (book.OUT/"render.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Wait for the active render to finish.")
-        for n in numbers:
-            try:
-                items=plans[n]
-                assemble(select_base(n,items),items,n)
-            except (OSError,ValueError,RuntimeError,SystemExit) as exc:
-                print(f"Skipped chapter {n:02d}: {exc}",flush=True)
-    print("Finished reassembly without speech generation.")
-
-
-if __name__=="__main__":
-    main()
