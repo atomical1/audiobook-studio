@@ -1,20 +1,35 @@
 # Audiobook Studio changelog
 
+## [2.1.0]
+
+### Changes
+
+- Set the workspace theme and default Qwen batch size in **Settings → General**. The editor and workspace share these preferences.
+- Move a project to Trash from the Library and restore it in **Settings → Trash**. Recordings, exports and project history stay on disk.
+- Find hardware and voice setup in **Settings → System & GPU**. Use **Book settings** for individual book metadata and revision history.
+
+### Install
+
+Run `Audiobook-Studio-2.1.0-windows-x64.exe` under your Windows account and open **Audiobook Studio** from Start.
+
+### Upgrade
+
+Pause or finish jobs, close Studio and back up your library. Install over the existing copy using the same account. Keep your project and model folders in place.
+
 ## [2.0.0]
 
 ### Changes
 
 - Open Audiobook Studio from Start on Windows 11 x64. The installer bundles Python and the audio tools.
 - Import a manuscript, select chapters, monitor jobs, and open the production editor from the new workspace.
-- Set the workspace theme and default Qwen batch size in **Settings**. Restore removed projects from **Settings → Trash**.
 - Resume interrupted jobs, review missing takes, and export long books with automatic RF64 support for large WAV files.
-- Install the optional CUDA runtime and local Qwen and Whisper models from **Settings → System & GPU**.
+- Install the optional CUDA runtime and local Qwen and Whisper models from **System**.
 
 ### Install
 
 Download `Audiobook-Studio-2.0.0-windows-x64.exe` from the release assets. Run it under your Windows account, then open **Audiobook Studio** from Start. The default library is `%USERPROFILE%\audiobook-project`.
 
-Editing and mastering work on the CPU. For voice generation, use a compatible NVIDIA GPU and open **Settings → System & GPU** to install the runtime and models. The first download requires several gigabytes.
+Editing and mastering work on the CPU. For voice generation, use a compatible NVIDIA GPU and open **System** to install the runtime and models. The first download requires several gigabytes.
 
 ### Upgrade
 
