@@ -16,6 +16,7 @@ import store
 
 class Setup(Model):
     models: bool
+    repair: bool = False
 
 
 @app.get('/api/desktop/setup')
@@ -26,7 +27,9 @@ def setup_status():
 @app.post('/api/desktop/setup')
 def start_setup(options: Setup):
     try:
-        return gpu_setup.start(options.models)
+        if busy():
+            raise RuntimeError('Finish active jobs before starting GPU setup.')
+        return gpu_setup.start(options.models, options.repair)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
@@ -39,8 +42,14 @@ def busy():
 
 def watch_parent(server):
     # The parent keeps this pipe open for the lifetime of its window.
-    while os.read(sys.stdin.fileno(), 1):
-        pass
+    while command := os.read(sys.stdin.fileno(), 1):
+        if command == b'?':
+            try:
+                active = busy()
+            except Exception:
+                # A failed check must never authorize a silent close.
+                active = True
+            print('STUDIO_BUSY', int(active), flush=True)
     server.should_exit = True
 
 
@@ -48,13 +57,6 @@ async def announce(server, port):
     while not server.started:
         await asyncio.sleep(.05)
     print('STUDIO_READY', port, flush=True)
-    previous = None
-    while not server.should_exit:
-        active = await asyncio.to_thread(busy)
-        if previous != active:
-            print('STUDIO_BUSY', int(active), flush=True)
-            previous = active
-        await asyncio.sleep(.5)
 
 
 async def main():

@@ -8,6 +8,16 @@ os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_T
 class Stopped(Exception):
     pass
 
+
+def finish(conn, i, stats, state, error=''):
+    current = conn.execute('select state from jobs where id=?', (i,)).fetchone()[0]
+    if current in ('pausing', 'stopping'):
+        state = 'paused' if current == 'pausing' else 'cancelled'
+        error = ''
+    conn.execute('update jobs set state=?,stats=?,ended=?,error=? where id=?',
+                 (state, s.dumps(stats), s.stamp(), error, i))
+
+
 class FlashEngine(book.Engine):
 
     def run(self, job):
@@ -73,8 +83,20 @@ def run_job(job, b, o, check, stats):
         folder = s.output_dir(b, job)
     if kind in ('assemble', 'partial', 'preview', 'master'):
         o=dict(o,job=job['id'])
-        mix.build(b, o, kind, folder, check)
-        return
+        @contextlib.contextmanager
+        def publish():
+            # A cancel/pause either wins before this transaction or sees a
+            # completed job. Both export assets become visible together.
+            check(phase='Publishing export', done=len(nums), total=len(nums))
+            with s.db(True) as conn:
+                current = conn.execute('select state from jobs where id=?', (job['id'],)).fetchone()[0]
+                if current != 'running':
+                    raise Stopped(current)
+                yield conn
+                finish(conn, job['id'], stats, 'complete')
+
+        mix.build(b, o, kind, folder, check, publish)
+        return kind in ('preview', 'master')
     if kind in ('design', 'clone'):
         isdesign = kind == 'design'
         name = o['name']
@@ -118,7 +140,17 @@ def run_job(job, b, o, check, stats):
     vh = s.vhash(b)
     work = {}
     reset = set(o['ids'])
-    done = set(stats.get('finished', []))
+    done = set()
+    failed = set()
+    # A valid take from this job is itself a durable success checkpoint, even
+    # after a crash between recording the take and updating progress.
+    protected = set()
+    if reset:
+        newer = 'id > ?' if 'approval_id' in stats else 'at >= ?'
+        protected = {r['key'] for r in s.query(
+            'select key from approvals where p=? and ' + newer,
+            pid, stats.get('approval_id', job['created']))}
+    stats.update(failed=0, failed_clips=[])
     for n in nums:
         rows = s.status(b, n, vh)[str(n)]
         todo = []
@@ -126,18 +158,24 @@ def run_job(job, b, o, check, stats):
             if reset and item['id'] not in reset:
                 continue
             entry = f"{n}/{item['id']}"
-            if kind == 'render' and r['take'] and (not reset or entry in done):
-                continue
-            done.discard(entry)
+            if kind == 'render' and r['take']:
+                if r['take_job'] == job['id'] or (reset and s.speechkey(b, n, item, vh) in protected):
+                    done.add(entry)
+                    continue
+                if not reset:
+                    continue
             if s.silent(item):
                 if kind == 'render':
                     path = folder / (s.uid() + '.wav')
                     pcm = bytes(round(s.RATE * 0.15) * 2)
                     book.write_pcm(path, pcm)
-                    s.record(b, n, item, vh, path, dict(item=item, hash=book.digest(pcm), seconds=0.15, reason='Punctuation pause'), True)
+                    s.record(b, n, item, vh, path, dict(item=item, hash=book.digest(pcm), seconds=0.15, reason='Punctuation pause', job=job['id']), True)
+                    done.add(entry)
                 continue
             todo.append(item)
         work[n] = todo
+    total = sum(map(len, work.values())) + len(done)
+    stats.update(done=len(done), total=total)
     roles = {x['role'] for xs in work.values() for x in xs}
     if not roles:
         print('No speech pending. Verified takes have been reused.', flush=True)
@@ -146,7 +184,6 @@ def run_job(job, b, o, check, stats):
     if missing:
         raise ValueError('Assign references in Voice Studio for ' + ', '.join(missing))
     refs = {r: s.voice(b['cast'][r]) for r in roles}
-    total = sum(map(len, work.values())) + len(done)
     check(phase='Loading Whisper', total=total, done=len(done))
     hear = book.recognizer('gpu')
     for r, (f, t) in refs.items():
@@ -199,10 +236,12 @@ def run_job(job, b, o, check, stats):
                         done.add(f"{n}/{item['id']}")
                     label = 'accepted' if good else 'rejected'
                     stats[label] = stats.get(label, 0) + 1
-                    if not good:
-                        field = 'failed' if last else 'retries'
-                        stats[field] = stats.get(field, 0) + 1
-                stats.update(done=len(done), finished=sorted(done), calls=stats.get('calls', 0) + 1)
+                    if not good and last:
+                        failed.add(f"{n}/{item['id']}")
+                    elif not good:
+                        stats['retries'] = stats.get('retries', 0) + 1
+                stats.update(done=len(done), failed=len(failed), failed_clips=sorted(failed),
+                             calls=stats.get('calls', 0) + 1)
                 for k in ('qwen_seconds', 'verification_seconds'):
                     stats[k] = stats.get(k, 0) + metrics[k]
                 print(f"Chapter {n} • {len(done)}/{total} • batch {len(rows)} • {metrics['qwen_seconds']:.2f}s Qwen • {metrics['verification_seconds']:.2f}s verification", flush=True)
@@ -256,7 +295,8 @@ def execute_job(job):
             b = s.load(job['p'])
             if job['rev'] != b['rev']:
                 raise ValueError('Project changed. Start a fresh job.')
-            run_job(job, b, json.loads(job['opts']), check, stats)
+            if run_job(job, b, json.loads(job['opts']), check, stats):
+                return  # Export publication already committed the terminal state.
             if stats.get('failed'):
                 state = 'review'
     except s.StaleAttempt:
@@ -268,6 +308,7 @@ def execute_job(job):
         state = 'failed'
         err = str(e) or type(e).__name__
     stats['elapsed'] = prev + time.monotonic() - start
-    s.execute('update jobs set state=?,stats=?,ended=?,error=? where id=?', state, s.dumps(stats), s.stamp(), err, i)
+    with s.db(True) as conn:
+        finish(conn, i, stats, state, err)
 if __name__ == '__main__':
     main(int(sys.argv[1]), int(sys.argv[2]))

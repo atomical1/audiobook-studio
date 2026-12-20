@@ -42,7 +42,7 @@ The installer goes under `desktop/target/release/bundle/nsis/` unless a differen
 
 ## Validation and releases
 
-Pull requests and pushes to `main` run the [Windows workflow](../.github/workflows/windows.yml). It builds the React workspace, stages dependencies, runs the Python, browser and Rust tests, then packages the installer. On the disposable runner, `windows/smoke.ps1` installs the executable, checks the WebView2 library, imports a project and tests native shutdown and restart. Successful builds produce an **Audiobook-Studio-Windows-x64** artifact.
+Pull requests and pushes to `main` run the [Windows workflow](../.github/workflows/windows.yml). It builds the React workspace, stages dependencies, runs the Python, browser and Rust tests, then packages the installer. On the disposable runner, `windows/smoke.ps1` installs the executable, checks the WebView2 library, imports a project, scans disposable recordings, exports a two-chapter M4B and verifies its markers before and after a native restart. Successful builds produce an **Audiobook-Studio-Windows-x64** artifact.
 
 To prepare a release, match the versions in `desktop/Cargo.toml` and `frontend/package.json`, refresh both lockfiles and add one `## [X.Y.Z]` entry in [CHANGELOG.md](../CHANGELOG.md) with **Install** and **Upgrade** sections. Pushing the matching `vX.Y.Z` tag runs validation and publishes the tested installer with those notes. A failed run can resume an unpublished draft. A published version requires a new version and tag.
 
@@ -56,4 +56,4 @@ Configure the repository secrets `WINDOWS_CERTIFICATE_BASE64` (base64 PFX with a
 4. Accept the close prompt. Confirm that the service and its child processes exit. Reopen Studio and check the job state in Generation.
 5. On a disposable library, end the desktop process from Task Manager during a job. Confirm the service tree exits and recovery is available at relaunch.
 
-The service writes diagnostics to `%LOCALAPPDATA%\com.audiobookstudio.desktop\desktop.log`. Copy this log before relaunching. Python emits `STUDIO_READY <port>` and `STUDIO_BUSY 1` or `STUDIO_BUSY 0` on stdout. Closing its stdin requests shutdown. Studio allows eight seconds for cleanup, then closes the Windows job object to stop remaining child processes.
+The service writes diagnostics to `%LOCALAPPDATA%\com.audiobookstudio.desktop\desktop.log`. Copy this log before relaunching. Python emits `STUDIO_READY <port>` on startup. Each native close request sends `?` to stdin and waits for a fresh `STUDIO_BUSY 1` or `STUDIO_BUSY 0` on stdout. Closing its stdin requests shutdown. Studio allows eight seconds for cleanup, then closes the Windows job object to stop remaining child processes.

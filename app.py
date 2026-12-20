@@ -11,6 +11,7 @@ import store as s
 from engine.studio_platform import lock_exclusive, physical_memory, CONSOLE_FLAGS
 import soundtrack as sound
 import tempfile
+import logging
 ACTIVE = ('queued', 'running', 'pausing', 'stopping')
 LOG = s.mkdir(s.HOME / 'logs')
 
@@ -86,10 +87,31 @@ def run_worker(i, attempt, stop):
         return f'Job process exited ({proc.returncode}). Check the log.'
 
 
+queue_problem = ''
+
+
+def queue_db(stop, operation):
+    """Retry a single database step, never a worker that may have produced audio."""
+    global queue_problem
+    delay = .25
+    while True:
+        try:
+            result = operation()
+            queue_problem = ''
+            return result
+        except Exception:
+            if not queue_problem:
+                logging.exception('Queue database operation failed')
+            queue_problem = 'Job queue stalled. Retrying library access. Check free space and the service log.'
+            if stop.wait(delay):
+                return None
+            delay = min(delay * 2, 5)
+
+
 # Only the process holding server.lock may run this queue.
 def consume(stop):
     while not stop.wait(0.35):
-        current = claim()
+        current = queue_db(stop, claim)
         if current is None:
             continue
         i, attempt = current
@@ -97,9 +119,11 @@ def consume(stop):
             error = run_worker(i, attempt, stop)
         except Exception as e:
             error = str(e)
-        s.execute("update jobs set state='interrupted',ended=?,error=? "
-                  "where id=? and attempt=? and state in ('running','stopping','pausing')",
-                  s.stamp(), error, i, attempt)
+        def reconcile():
+            s.execute("update jobs set state='interrupted',ended=?,error=? "
+                      "where id=? and attempt=? and state in ('running','stopping','pausing')",
+                      s.stamp(), error, i, attempt)
+        queue_db(stop, reconcile)
 
 
 @contextlib.asynccontextmanager
@@ -234,7 +258,13 @@ def enqueue(pid: str, j: Job):
         raise ValueError('Invalid selection.')
     if j.kind == 'scan' and busy(pid) or s.query("select id from jobs where p=? and kind='scan' and state in ('queued','running')", pid):
         raise ValueError('Wait for the active scan or production job.')
-    i = s.execute("insert into jobs(p,rev,kind,state,opts,stats,created,error) values(?,?,?,'queued',?,'{}',?,'')", pid, b['rev'], j.kind, s.dumps(opts), s.stamp())
+    with s.db(True) as c:
+        stats = {}
+        if j.kind == 'render' and j.ids:
+            # Compare durable approval IDs even when two decisions share a timestamp.
+            stats['approval_id'] = c.execute('select coalesce(max(id),0) from approvals').fetchone()[0]
+        i = c.execute("insert into jobs(p,rev,kind,state,opts,stats,created,error) values(?,?,?,'queued',?,?,?,'')",
+                      (pid, b['rev'], j.kind, s.dumps(opts), s.dumps(stats), s.stamp())).lastrowid
     return dict(id=i)
 
 @app.post('/api/jobs/{i}/{action}')
@@ -247,8 +277,6 @@ def control(i: int, action: Literal['pause', 'cancel', 'resume']):
         if action == 'resume' and old in ('paused', 'cancelled', 'interrupted', 'failed', 'review'):
             if j['rev'] != c.execute('select rev from projects where id=?', (j['p'],)).fetchone()[0]:
                 raise ValueError('The book changed. Start a new job from the current version.')
-            if old == 'review':
-                c.execute("update jobs set stats='{}' where id=?", (i,))
             state = 'queued'
         elif action == 'pause' and old in ('queued', 'running'):
             state = 'paused' if old == 'queued' else 'pausing'
@@ -275,6 +303,8 @@ def jobs():
         j['opts'] = json.loads(j['opts'])
         stats = j['stats'] = json.loads(j['stats'])
         stats.pop('finished', None)
+        stats.pop('approval_id', None)
+        stats.pop('failed_clips', None)
         if j['state'] in ('running', 'pausing', 'stopping'):
             stats['elapsed'] = max(stats.get('elapsed', 0), s.stamp() - j['started'])
     return out
@@ -293,7 +323,7 @@ def system():
         )
         for name in ('torch', 'transformers', 'qwen_tts', 'flash_attn', 'soundfile')
     }
-    return dict(root=str(s.ROOT), free=shutil.disk_usage(s.HOME).free, ram=physical_memory(), cpu=os.cpu_count(), gpu=gpu, python=sys.version.split()[0], tools={k: bool(shutil.which(k)) for k in ('ffmpeg', 'ffprobe', 'sox')}, modules=modules)
+    return dict(queue_error=queue_problem, root=str(s.ROOT), free=shutil.disk_usage(s.HOME).free, ram=physical_memory(), cpu=os.cpu_count(), gpu=gpu, python=sys.version.split()[0], tools={k: bool(shutil.which(k)) for k in ('ffmpeg', 'ffprobe', 'sox')}, modules=modules)
 
 def shelf():
     folder=s.safe('books')

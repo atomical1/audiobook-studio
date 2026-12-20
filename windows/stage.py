@@ -76,7 +76,8 @@ def stage_service(service):
         shutil.copytree(ROOT / folder, service / folder,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*:Zone.Identifier'))
     (service / 'windows').mkdir()
-    shutil.copy2(ROOT / 'windows/gpu.lock', service / 'windows')
+    for name in ('gpu.lock', 'models.json'):
+        shutil.copy2(ROOT / 'windows' / name, service / 'windows')
 
 
 def main():

@@ -43,7 +43,7 @@ fn allowed(url: &Url, port: u16) -> bool {
 
 // Closing the native window bypasses browser navigation. Consult the editor's
 // existing beforeunload handlers while the service can still save changes.
-fn may_close(frame: &WebviewWindow, session: &Session) -> bool {
+fn may_close(frame: &WebviewWindow, checks: &mpsc::Sender<mpsc::Sender<bool>>) -> bool {
     let (send, receive) = mpsc::channel();
     let _ = frame.eval_with_callback(
         "window.dispatchEvent(new Event('beforeunload', { cancelable: true }))",
@@ -52,7 +52,9 @@ fn may_close(frame: &WebviewWindow, session: &Session) -> bool {
         },
     );
     let response = receive.recv_timeout(Duration::from_secs(2));
-    let busy = session.busy.load(SeqCst);
+    let (reply, result) = mpsc::channel();
+    let _ = checks.send(reply);
+    let busy = result.recv_timeout(Duration::from_secs(2)).unwrap_or(true);
     let prompt = match (response.as_deref(), busy) {
         (Ok("true"), false) => return true,
         (Ok("true"), true) => "Work is still active. Closing Studio may interrupt a job.",
@@ -89,6 +91,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::clone(&session);
     let frame = window.clone();
     let checking = Arc::new(AtomicBool::new(false));
+    let (checks, requests) = mpsc::channel();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
@@ -98,9 +101,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let frame = frame.clone();
             let state = Arc::clone(&state);
             let checking = Arc::clone(&checking);
+            let checks = checks.clone();
             // Keep the UI thread available for the script callback.
             thread::spawn(move || {
-                if may_close(&frame, &state) {
+                if may_close(&frame, &checks) {
                     state.closing.store(true, SeqCst);
                     let _ = frame.set_title("Closing Audiobook Studio…");
                     let _ = frame.set_enabled(false);
@@ -112,7 +116,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let log = app.path().app_local_data_dir()?.join("desktop.log");
     thread::spawn(move || {
-        if let Err(err) = service::supervise(&window, &session, &log) {
+        if let Err(err) = service::supervise(&window, &session, &log, requests) {
             if !session.closing.load(SeqCst) {
                 dialog(
                     Some(&window),

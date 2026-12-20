@@ -1,0 +1,149 @@
+{
+  "Qwen/Qwen3-TTS-12Hz-1.7B-Base": {
+    "revision": "fd4b254389122332181a7c3db7f27e918eec64e3",
+    "files": {
+      "config.json": [
+        4494,
+        "b4f01752d15a488abde3e1ab44723ae4f4b9e68a4037257b098b3737893cc1f9"
+      ],
+      "generation_config.json": [
+        245,
+        "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"
+      ],
+      "merges.txt": [
+        1671839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+      ],
+      "model.safetensors": [
+        3857413744,
+        "38fc7fc51c5e776e840414b6fd443962e9411b9654888fd7913e4da643cb857c"
+      ],
+      "preprocessor_config.json": [
+        127,
+        "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119"
+      ],
+      "speech_tokenizer/config.json": [
+        2336,
+        "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+      ],
+      "speech_tokenizer/configuration.json": [
+        76,
+        "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"
+      ],
+      "speech_tokenizer/model.safetensors": [
+        682293092,
+        "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+      ],
+      "speech_tokenizer/preprocessor_config.json": [
+        234,
+        "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"
+      ],
+      "tokenizer_config.json": [
+        7344,
+        "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+      ],
+      "vocab.json": [
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      ]
+    }
+  },
+  "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign": {
+    "revision": "5ecdb67327fd37bb2e042aab12ff7391903235d3",
+    "files": {
+      "config.json": [
+        4421,
+        "aecd2cc4c1fe9edef1cb7ca7c401685a43879ad43f3f9e883f1c6760b61731e0"
+      ],
+      "generation_config.json": [
+        245,
+        "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa"
+      ],
+      "merges.txt": [
+        1671839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+      ],
+      "model.safetensors": [
+        3833402552,
+        "391e8db219f292c515297cdceeb43e4eae67cdde35fa57e79a6a8a532fca0522"
+      ],
+      "preprocessor_config.json": [
+        127,
+        "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119"
+      ],
+      "speech_tokenizer/config.json": [
+        2336,
+        "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+      ],
+      "speech_tokenizer/configuration.json": [
+        76,
+        "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"
+      ],
+      "speech_tokenizer/model.safetensors": [
+        682293092,
+        "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+      ],
+      "speech_tokenizer/preprocessor_config.json": [
+        234,
+        "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"
+      ],
+      "tokenizer_config.json": [
+        7344,
+        "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+      ],
+      "vocab.json": [
+        2776833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      ]
+    }
+  },
+  "openai/whisper-base.en": {
+    "revision": "911407f4214e0e1d82085af863093ec0b66f9cd6",
+    "files": {
+      "added_tokens.json": [
+        34604,
+        "560be47bea388757f8d4cc185c5d82067426cbb6361e38016dd90ddc01ab203a"
+      ],
+      "config.json": [
+        1937,
+        "160c1df40a60d4ef5a6014d536fd845c33aabfd1f318458ac7f87cfe91ebbe76"
+      ],
+      "generation_config.json": [
+        1531,
+        "c5750f05d94777579e00ce26ef65e5d87c108439f90e3ac519df2587b9d5d41f"
+      ],
+      "merges.txt": [
+        456318,
+        "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5"
+      ],
+      "model.safetensors": [
+        290401888,
+        "d4dd5542fd6a1d35639e21384238f3bfe6c557c849d392b5905d33ee29e71db5"
+      ],
+      "normalizer.json": [
+        52666,
+        "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd"
+      ],
+      "preprocessor_config.json": [
+        184990,
+        "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666"
+      ],
+      "special_tokens_map.json": [
+        1830,
+        "014f8f802366ed818919550be0ad9e35907327cb9e142e8aaa102420f460bda8"
+      ],
+      "tokenizer.json": [
+        2405679,
+        "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0"
+      ],
+      "tokenizer_config.json": [
+        805,
+        "14f84bdf4b9ecdbd4738ddc81c17a1baedfc02bb93c6e049c951e15a1b40b70d"
+      ],
+      "vocab.json": [
+        798156,
+        "3ba3c3109ff33976c4bd966589c11ee14fcaa1f4c9e5e154c2ed7f99d80709e7"
+      ]
+    }
+  }
+}

@@ -1,5 +1,8 @@
 """Explicit desktop-only installation. No package or model downloads at startup."""
+import functools
 import hashlib
+import json
+import uuid
 import os
 from pathlib import Path
 import stat
@@ -14,11 +17,9 @@ TOOLS = SERVICE.parent / 'tools'
 UV = TOOLS / 'uv.exe'
 DATA = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'com.audiobookstudio.desktop'
 MODELS = Path(os.environ.get('STUDIO_MODELS') or DATA / 'models').expanduser().resolve()
-REVISION = {
-    'Qwen/Qwen3-TTS-12Hz-1.7B-Base': 'fd4b254389122332181a7c3db7f27e918eec64e3',
-    'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign': '5ecdb67327fd37bb2e042aab12ff7391903235d3',
-    'openai/whisper-base.en': '911407f4214e0e1d82085af863093ec0b66f9cd6',
-}
+MANIFEST = json.loads((SERVICE / 'windows/models.json').read_text(encoding='utf8'))
+REVISION = {repo: entry['revision'] for repo, entry in MANIFEST.items()}
+verified = {}
 # New lock files get new directories, leaving the previous runtime usable on rollback.
 VERSION = hashlib.sha256(LOCK.read_bytes()).hexdigest()[:12]
 PACKAGES = DATA / ('gpu-' + VERSION)
@@ -31,24 +32,27 @@ def configure():
         os.environ.update(STUDIO_GPU_PACKAGES=str(PACKAGES), STUDIO_MODELS=str(MODELS))
 
 
-def model_ready(folder):
-    files = ['model.safetensors', 'config.json', 'generation_config.json',
-             'tokenizer_config.json', 'preprocessor_config.json']
-    if folder.name.startswith('Qwen'):
-        files += ['speech_tokenizer/model.safetensors', 'speech_tokenizer/config.json',
-                  'speech_tokenizer/preprocessor_config.json']
-    if (folder / 'tokenizer.json').is_file():
-        files.append('tokenizer.json')
-    else:
-        files += ['vocab.json', 'merges.txt']
+@functools.lru_cache(maxsize=256)
+def checksum(path, identity):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def model_identity(folder, repo):
+    identity = []
     try:
-        for name in files:
-            info = (folder / name).stat()
-            if not stat.S_ISREG(info.st_mode) or not info.st_size:
-                return False
+        for name, (size, expected) in MANIFEST[repo]['files'].items():
+            path = folder / name
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                return None
+            stamp = (info.st_dev, info.st_ino, size, info.st_mtime_ns, info.st_ctime_ns)
+            if checksum(path, stamp) != expected:
+                return None
+            identity.append(stamp)
     except OSError:
-        return False
-    return True
+        return None
+    return tuple(identity)
 
 
 def running():
@@ -60,10 +64,20 @@ def status():
     if phase == 'idle' and (PACKAGES / '.cuda-pending').is_file():
         phase = 'failed'
         message = 'CUDA validation did not finish successfully. Check your NVIDIA driver and retry.'
+    installed, damaged, loaded = [], [], []
+    for repo in REVISION:
+        folder = MODELS / Path(repo).name
+        identity = model_identity(folder, repo)
+        if identity:
+            installed.append(folder.name)
+            if verified.get(repo) == identity:
+                loaded.append(folder.name)
+        elif folder.exists():
+            damaged.append(folder.name)
     return dict(available=os.name == 'nt' and UV.is_file(),
                 state=phase, message=message, models=str(MODELS),
                 runtime=(PACKAGES / '.complete').is_file(),
-                installed=[Path(repo).name for repo in REVISION if model_ready(MODELS / Path(repo).name)])
+                installed=installed, damaged=damaged, verified=loaded)
 
 
 def run(args, packages=None):
@@ -95,12 +109,12 @@ def install_runtime():
     (PACKAGES / '.cuda-pending').unlink()
 
 
-def install_model(repo):
+def install_model(repo, repair=False):
     global state
     target = MODELS / Path(repo).name
-    if model_ready(target):
+    if model_identity(target, repo):
         return
-    if target.exists():
+    if target.exists() and not repair:
         raise ValueError(f'Incomplete model folder. Move it aside or restore the files in {target}.')
     MODELS.mkdir(parents=True, exist_ok=True)
     staging = target.with_suffix(target.suffix + '.partial')
@@ -110,12 +124,50 @@ def install_model(repo):
          'snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], '
          'allow_patterns=["*.json","*.txt","*.safetensors"], max_workers=3)',
          repo, REVISION[repo], staging], PACKAGES)
-    if not model_ready(staging):
-        raise ValueError('Model files incomplete. Retry setup for ' + target.name)
-    staging.rename(target)
+    if not model_identity(staging, repo):
+        if staging.exists():
+            staging.rename(staging.with_name(staging.name + '-invalid-' + uuid.uuid4().hex[:10]))
+        raise ValueError('Model files incomplete or damaged. Retry setup for ' + target.name)
+    backup = None
+    if target.exists():
+        if not repair:
+            raise ValueError('Model folder changed during setup. Check ' + str(target))
+        backup = target.with_name(target.name + '.backup-' + uuid.uuid4().hex[:10])
+        target.rename(backup)
+    try:
+        staging.rename(target)
+    except OSError:
+        if backup and not target.exists():
+            backup.rename(target)
+        raise
 
 
-def install(models):
+def verify_load(repo):
+    global state
+    path = MODELS / Path(repo).name
+    state = ('running', 'Testing offline loading of ' + path.name + '…')
+    verified.pop(repo, None)
+    identity = model_identity(path, repo)
+    if not identity:
+        raise ValueError('Damaged model. Repair ' + path.name)
+    # Load each model in a fresh process, releasing VRAM between checks.
+    probe = (
+        "import torch; from qwen_tts import Qwen3TTSModel; "
+        "Qwen3TTSModel.from_pretrained(sys.argv[1], device_map='cuda:0', "
+        "dtype=torch.bfloat16, attn_implementation='sdpa')"
+        if repo.startswith('Qwen/') else
+        "from transformers import pipeline; "
+        "pipeline('automatic-speech-recognition', model=sys.argv[1], device=0)"
+    )
+    run([sys.executable, '-c',
+         "import os,sys; os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1'); " + probe,
+         str(path)], PACKAGES)
+    if model_identity(path, repo) != identity:
+        raise ValueError('Model changed while loading. Retry verification.')
+    verified[repo] = identity
+
+
+def install(models, repair=False):
     global state
     try:
         DATA.mkdir(parents=True, exist_ok=True)
@@ -125,21 +177,23 @@ def install(models):
             install_runtime()
             if models:
                 for repo in REVISION:
-                    install_model(repo)
-        state = ('complete', 'GPU setup complete.')
+                    install_model(repo, repair)
+                for repo in REVISION:
+                    verify_load(repo)
+        state = ('complete', 'Offline model loading verified.' if models else 'CUDA check passed.')
     except Exception as exc:
         traceback.print_exc()
         reason = str(exc) if isinstance(exc, ValueError) else 'Check your driver, connection and free space.'
         state = ('failed', f'{state[1]} {reason} See {DATA / "desktop.log"}.')
 
 
-def start(models):
+def start(models, repair=False):
     global state
     with mutex:
-        if not status()['available']:
+        if os.name != 'nt' or not UV.is_file():
             raise RuntimeError('GPU setup requires the installed Windows application.')
         if running():
             raise RuntimeError('Setup is already running.')
         state = ('running', 'Preparing GPU setup…')
-        threading.Thread(target=install, args=(models,), daemon=True).start()
+        threading.Thread(target=install, args=(models, repair), daemon=True).start()
         return status()

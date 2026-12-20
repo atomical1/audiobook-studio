@@ -11,9 +11,9 @@ def disk(path, need):
         raise ValueError(f'Free at least {(need + 32000000) / 2 ** 30:.2f} GiB for this job.')
 
 def checkrows(rows):
-    bad = [x['id'] for x in rows if not x['take'] or x['flag'] or x['inferred']]
+    bad = [x['id'] for x in rows if not x['take'] or x['flag'] or x['inferred'] or x['replacement_failed']]
     if bad:
-        raise ValueError('Resolve missing audio, speaker reviews and flags first. Clips ' + ', '.join(bad[:12]))
+        raise ValueError('Resolve missing audio, failed replacements, speaker reviews and flags first. Clips ' + ', '.join(bad[:12]))
 
 def pcm(x):
     raw = book.read_pcm(s.safe(x['path']))
@@ -171,7 +171,7 @@ def encode(b, o, dry, meta, duration, out, temp, index, offset, stems):
         args += ['-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-f', 'mp4']
     mastering.ffmpeg(*args, out)
 
-def build(b, o, kind, folder, check):
+def build(b, o, kind, folder, check, publish):
     pid = b['id']
     nums = o['chapters']
     vh = s.vhash(b)
@@ -259,13 +259,15 @@ def build(b, o, kind, folder, check):
             # from regular WAV to RF64 when the output outgrows RIFF.
             mastering.ffmpeg(*speech_input(dry), '-c:a', 'copy', '-rf64', 'auto', speech)
             check(phase='Checking export')
-        final = folder / out.name
-        out.replace(final)
-        meta.replace(folder / meta.name)
-        book.save_json(folder / 'mix.json', dict(options=o, soundtrack=[dict(chapter=e['n'],start=e['onset']/48000,end=e['end']/48000,**e['c']) for e in events], markers=marks, seconds=seconds, revision=b['rev'], timing=index))
-        s.asset(pid, kind, final, job=o.get('job'), seconds=seconds, chapters=nums, settings=o, rev=b['rev'])
-        if o['dry']:
-            dest = folder / 'Speech.wav'
-            speech.replace(dest)
-            s.asset(pid, 'dry', dest, job=o.get('job'), seconds=seconds)
+        book.save_json(temp / 'mix.json', dict(options=o, soundtrack=[dict(chapter=e['n'],start=e['onset']/48000,end=e['end']/48000,**e['c']) for e in events], markers=marks, seconds=seconds, revision=b['rev'], timing=index))
+        with publish() as conn:
+            final = folder / out.name
+            out.replace(final)
+            meta.replace(folder / meta.name)
+            (temp / 'mix.json').replace(folder / 'mix.json')
+            s.asset(pid, kind, final, conn=conn, job=o['job'], seconds=seconds, chapters=nums, settings=o, rev=b['rev'])
+            if o['dry']:
+                dest = folder / 'Speech.wav'
+                speech.replace(dest)
+                s.asset(pid, 'dry', dest, conn=conn, job=o['job'], seconds=seconds)
         print(f'Verified {final.name} • {seconds:.2f} seconds', flush=True)
