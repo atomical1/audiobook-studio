@@ -87,7 +87,7 @@ def run_job(job, b, o, check, stats):
         def publish():
             # A cancel/pause either wins before this transaction or sees a
             # completed job. Both export assets become visible together.
-            check(phase='Publishing export')
+            check(phase='Publishing export', done=len(nums), total=len(nums))
             with s.db(True) as conn:
                 current = conn.execute('select state from jobs where id=?', (job['id'],)).fetchone()[0]
                 if current != 'running':

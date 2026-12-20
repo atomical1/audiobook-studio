@@ -99,7 +99,7 @@ function VoiceSetup() {
     refetchInterval: q => q.state.data?.state === "running" ? 2000 : false,
   })
   const install = useMutation({
-    mutationFn: api.install,
+    mutationFn: (mode: boolean | "repair") => mode === "repair" ? api.repair() : api.install(mode),
     onSettled: () => setup.refetch(),
   })
   const data = setup.data
@@ -115,7 +115,13 @@ function VoiceSetup() {
     <div className="between"><h2>Voice generation setup</h2>{working && <LoaderCircle className="spin" />}</div>
     <div>
       <CheckRow label="Private GPU runtime" ok={data.runtime} />
-      {models.map(name => <CheckRow key={name} label={name} ok={data.installed.includes(name)} />)}
+      {models.map(name => <div key={name} className="between checkrow">
+        <span>{name}</span>
+        <span className={data.installed.includes(name) ? "green" : "amber"}>
+          {data.verified.includes(name) ? "Loaded offline" : data.installed.includes(name) ? "Files verified"
+            : data.damaged.includes(name) ? "Damaged or incompatible" : "Missing"}
+        </span>
+      </div>)}
     </div>
     <div><div className="label">Local models</div><code>{data.models}</code></div>
     {data.message && <p role="status" className={data.state === "failed" ? "notice error" : "notice"}>{data.message}</p>}
@@ -123,10 +129,17 @@ function VoiceSetup() {
     {!working && data.runtime && <button onClick={() => install.mutate(false)}>
       {data.state === "failed" ? "Retry GPU check" : "Check GPU"}
     </button>}
+    {!working && !missing && data.runtime && <button onClick={() => install.mutate(true)}>
+      Verify offline model loading
+    </button>}
     {!working && (missing || !data.runtime) && <>
       <p>Setup downloads several gigabytes over the internet. Keep Studio open until it finishes.</p>
       <div className="row wrap">
-        {missing && <button className="primary" onClick={() => install.mutate(true)}>
+        {data.damaged.length > 0 && <button className="primary" onClick={() => {
+          if (window.confirm("Download verified models and keep incompatible folders as backups alongside them?"))
+            install.mutate("repair")
+        }}>Repair models</button>}
+        {missing && !data.damaged.length && <button className="primary" onClick={() => install.mutate(true)}>
           <Download />{data.runtime ? "Download missing models" : "Install runtime & models"}
         </button>}
         {!data.runtime && <button onClick={() => install.mutate(false)}><Download />Install runtime only</button>}

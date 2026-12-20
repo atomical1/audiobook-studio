@@ -56,7 +56,7 @@ jobs:
       - run: python -m playwright install chromium
       - run: python -m tests.ui_check --browser
       - run: python -m tests.desktop_check --bundle
-      - run: cargo test --locked
+      - run: cargo test --locked --release --features custom-protocol
         working-directory: desktop
       - name: Package the Windows installer
         working-directory: desktop

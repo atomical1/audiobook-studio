@@ -16,6 +16,7 @@ import store
 
 class Setup(Model):
     models: bool
+    repair: bool = False
 
 
 @app.get('/api/desktop/setup')
@@ -26,7 +27,9 @@ def setup_status():
 @app.post('/api/desktop/setup')
 def start_setup(options: Setup):
     try:
-        return gpu_setup.start(options.models)
+        if busy():
+            raise RuntimeError('Finish active jobs before starting GPU setup.')
+        return gpu_setup.start(options.models, options.repair)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

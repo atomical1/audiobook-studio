@@ -6,8 +6,27 @@ $workspace = Join-Path $env:RUNNER_TEMP "Studio é $([guid]::NewGuid())"
 $installDir = Join-Path $workspace 'Application'
 $env:STUDIO_ROOT = Join-Path $workspace 'Library'
 # The runner can supply an 8.3 alias for the temporary folder.
-$env:STUDIO_ROOT = python -c "import os, pathlib; print(pathlib.Path(os.environ['STUDIO_ROOT']).resolve())"
+$root = python -c "import os, pathlib; path = pathlib.Path(os.environ['STUDIO_ROOT']); path.mkdir(parents=True); import store; from tests.fixtures import legacy; assert store.ROOT.samefile(path); legacy(store); print(store.ROOT)"
+if ($LASTEXITCODE -ne 0 -or !$root) { throw 'Failed to prepare disposable recordings' }
+$env:STUDIO_ROOT = $root
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $workspace 'WebView'
+
+function Invoke-StudioPost([string]$Path, [hashtable]$Data) {
+    Invoke-RestMethod "$base/api/$Path" -Method Post -Headers @{'x-studio'='local'} `
+        -ContentType 'application/json' -Body (ConvertTo-Json $Data)
+}
+
+function Wait-StudioJob([string]$Kind) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        $job = (Invoke-RestMethod "$base/api/jobs") |
+            Where-Object { $_.kind -eq $Kind } | Select-Object -First 1
+        if ($job.state -eq 'complete') { return }
+        if ($job.state -in 'failed','interrupted','review') { throw "$Kind failed. $($job.error)" }
+    }
+    throw "Timed out waiting for $Kind"
+}
 
 function Wait-StudioLibrary([System.Diagnostics.Process]$Process, [int]$Port) {
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -54,9 +73,23 @@ foreach ($launch in 1, 2) {
             $book = Invoke-RestMethod "$base/api/import" -Method Post -Headers @{'x-studio'='local'} `
                 -Body @{title='First launch'; text='The studio opened.'}
             if (!$book.id) { throw 'Import failed' }
+            $null = Invoke-StudioPost 'existing' @{}
+            Wait-StudioJob 'scan'
+            foreach ($chapter in 1, 2) {
+                $takes = Invoke-RestMethod "$base/api/books/existing/takes/$chapter/002-01"
+                $null = Invoke-StudioPost 'books/existing/approve' @{chapter=$chapter; take=$takes[0].id}
+            }
+            $null = Invoke-StudioPost 'books/existing/jobs' @{kind='master'; chapters=@(1,2)}
+            Wait-StudioJob 'master'
         } elseif ($book.id -notin $library.books.id) {
             throw 'Imported project missing after restart'
         }
+        $project = Invoke-RestMethod "$base/api/books/existing"
+        $master = $project.assets | Where-Object { $_.kind -eq 'master' }
+        if (!$master.path -or ($master.meta.chapters -join ',') -ne '1,2') { throw 'Missing two-chapter master' }
+        $audio = Join-Path $env:STUDIO_ROOT $master.path
+        $probe = & "$installDir/tools/ffprobe.exe" -v error -show_chapters -of json $audio | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $probe.chapters.Count -ne 2) { throw 'Invalid M4B chapter markers' }
         $studio.Refresh()
         if (!$studio.CloseMainWindow() -or !$studio.WaitForExit(20000) -or $studio.ExitCode -ne 0) {
             throw 'Native close failed'

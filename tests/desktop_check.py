@@ -120,7 +120,10 @@ def main(bundle):
             with page.expect_request(lambda r: r.url == book + '/jobs') as req:
                 page.get_by_role('button', name='Export audiobook').click()
             assert req.value.post_data_json['chapters'] == [2]
-            page.locator('#jobbox').wait_for()
+            # The synthetic manuscript has no recordings. Wait for the export
+            # to reject it and release the project write lock before editing.
+            page.locator('#jobbox .badge', has_text='failed').wait_for()
+            page.locator('#jobbox p.danger', has_text='Resolve missing audio').wait_for()
             page.get_by_role('button', name='Back to workspace').click()
             page.get_by_text('· 1 selected', exact=True).wait_for()
             page.get_by_role('link', name='Edit chapter 1', exact=True).click()

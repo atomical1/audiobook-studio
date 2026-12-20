@@ -23,6 +23,8 @@ export type Setup = {
   runtime: boolean
   models: string
   installed: string[]
+  damaged: string[]
+  verified: string[]
 }
 export type Chapter = {
   n: number
@@ -101,6 +103,7 @@ export const api = {
     throw error
   }),
   install: (models: boolean) => post<Setup>("/api/desktop/setup", { models }),
+  repair: () => post<Setup>("/api/desktop/setup", { models: true, repair: true }),
   library: () => request<Library>("/api/library"),
   project: (id: string) => request<Project>("/api/books/" + encodeURIComponent(id)),
   system: () => request<SystemInfo>("/api/system"),
