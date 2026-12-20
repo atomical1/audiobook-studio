@@ -238,7 +238,7 @@ function makeDesk(panel,chapter,base,ep,data,library){
    audio.pause()
    await save()
    if(!root()||dirty)return
-   const vals=JSON.parse(localStorage['mix'+b.id]||'{}')
+   const vals=mixPreferences()
    delete vals.range;delete vals.previewChapter
    const requestedAt=dirtyAt,begin=Math.max(0,ms3(audio.currentTime)-3)
    const j=await api(base+'/jobs',{...vals,kind:'preview',placed:true,chapters:[chapter],headings:false,dry:false,start:begin,length:25})

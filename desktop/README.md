@@ -56,4 +56,4 @@ Configure the repository secrets `WINDOWS_CERTIFICATE_BASE64` (base64 PFX with a
 4. Accept the close prompt. Confirm that the service and its child processes exit. Reopen Studio and check the job state in Generation.
 5. On a disposable library, end the desktop process from Task Manager during a job. Confirm the service tree exits and recovery is available at relaunch.
 
-The service writes diagnostics to `%LOCALAPPDATA%\com.audiobookstudio.desktop\desktop.log`. Copy this log before relaunching. Python emits `STUDIO_READY <port>` and `STUDIO_BUSY 1` or `STUDIO_BUSY 0` on stdout. Closing its stdin requests shutdown. Studio allows eight seconds for cleanup, then closes the Windows job object to stop remaining child processes.
+The service writes diagnostics to `%LOCALAPPDATA%\com.audiobookstudio.desktop\desktop.log`. Copy this log before relaunching. Python emits `STUDIO_READY <port>` on startup. Each native close request sends `?` to stdin and waits for a fresh `STUDIO_BUSY 1` or `STUDIO_BUSY 0` on stdout. Closing its stdin requests shutdown. Studio allows eight seconds for cleanup, then closes the Windows job object to stop remaining child processes.

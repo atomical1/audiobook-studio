@@ -58,6 +58,21 @@ def browser(base):
         wait_for_job('master')
         click('nav:master')
         page.get_by_text('Audiobook.m4b', exact=True).wait_for()
+        from tests.fixtures import tone
+        import store as s
+        tone(s.ROOT / 'music/test.wav', 4, 523)
+        aid = s.asset('existing', 'music', s.ROOT / 'music/test.wav')
+        click('nav:settings')
+        click('nav:master')
+        page.locator('[name=music]').select_option(aid)
+        page.locator('[name=speech]').fill('-23')
+        page.locator('[name=level]').fill('-34')
+        click('nav:sound')
+        with page.expect_request(lambda r: r.url.endswith('/jobs') and r.method == 'POST') as req:
+            page.locator('#sxPreview').click()
+        opts = req.value.post_data_json
+        assert (opts['music'], opts['speech'], opts['level']) == (aid, -23, -34), opts
+        page.locator('#sxRender audio').wait_for(state='attached', timeout=45000)
         for v in ('voices', 'generate', 'script', 'review', 'pace', 'settings', 'overview'):
             click('nav:' + v)
         assert not errors, errors
@@ -69,7 +84,7 @@ def main():
         os.environ['STUDIO_ROOT'] = path
         import store as s
         from tests.fixtures import legacy
-        assert s.ROOT == Path(path)
+        assert s.ROOT.samefile(path)
         legacy(s)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))

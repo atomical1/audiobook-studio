@@ -76,13 +76,21 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return response.json()
 }
 
+let pendingWrites = 0
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", event => {
+    if (pendingWrites) event.preventDefault()
+  })
+}
+
 function post<T>(url: string, body: object = {}) {
   const headers = new Headers({ "x-studio": "local" })
   if (!(body instanceof FormData)) headers.set("Content-Type", "application/json")
+  pendingWrites++
   return request<T>(url, {
     method: "POST", headers,
     body: body instanceof FormData ? body : JSON.stringify(body),
-  })
+  }).finally(() => { pendingWrites-- })
 }
 
 type Imported = { id: string }
@@ -133,9 +141,10 @@ export function summary(chapters: Chapter[]) {
   }), { done: 0, total: 0, bad: 0, inferred: 0, estimated: 0 })
 }
 
-export function editor(id: string, view: string, chapter?: number) {
+export function editor(id: string, view: string, chapter?: number, selection?: number[]) {
   const params = new URLSearchParams({ book: id, view })
   if (chapter !== undefined) params.set("chapter", String(chapter))
+  if (selection) params.set("selected", selection.join(","))
   return "/?" + params
 }
 

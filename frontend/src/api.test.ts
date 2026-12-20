@@ -4,6 +4,8 @@ import { actions, active, api, disk, editor, summary, unassigned } from "./api"
 describe("studio workflow", () => {
   it("keeps chapter order and chapter identity when opening the editor", () => {
     expect(editor("book + 1", "review", 14)).toBe("/?book=book+%2B+1&view=review&chapter=14")
+    expect(editor("abc", "master", 2, [2, 7])).toContain("chapter=2&selected=2%2C7")
+    expect(editor("abc", "generate", undefined, [])).toContain("selected=")
     expect(editor("abc", "voices")).toBe("/?book=abc&view=voices")
   })
 

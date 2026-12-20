@@ -1,6 +1,8 @@
 """Exercise the actual parent pipe and React UI, including the staged Windows build."""
 from contextlib import contextmanager
 import os
+import json
+from tests.fixtures import plan
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +40,8 @@ def desktop(root, bundle):
     try:
         ready = lines.get(timeout=40)
         assert ready.startswith('STUDIO_READY '), ready
+        child.stdin.write('?')
+        child.stdin.flush()
         assert lines.get(timeout=10) == 'STUDIO_BUSY 0'
         yield 'http://127.0.0.1:' + str(int(ready.split()[1]))
     finally:
@@ -104,6 +108,47 @@ def main(bundle):
             assert page.locator('html').evaluate("el => el.classList.contains('light')")
             page.get_by_role('button', name='Script', exact=True).click()
             assert page.locator('#edit textarea').input_value() == 'The sun rose.'
+            response = page.request.post(base + '/api/import', headers={'x-studio': 'local'},
+                multipart={'file': {'name': 'book.json', 'mimeType': 'application/json',
+                                    'buffer': json.dumps(plan()).encode()}})
+            pid = response.json()['id']
+            book = base + '/api/books/' + pid
+            page.goto(base + '/studio/?book=' + pid)
+            page.locator('.chapter input').first.uncheck()
+            page.get_by_role('link', name='Mastering', exact=True).click()
+            assert page.locator('[name=range]').input_value() == 'selected'
+            with page.expect_request(lambda r: r.url == book + '/jobs') as req:
+                page.get_by_role('button', name='Export audiobook').click()
+            assert req.value.post_data_json['chapters'] == [2]
+            page.locator('#jobbox').wait_for()
+            page.get_by_role('button', name='Back to workspace').click()
+            page.get_by_text('· 1 selected', exact=True).wait_for()
+            page.get_by_role('link', name='Edit chapter 1', exact=True).click()
+            assert text.input_value() == 'The fog lifted above the inlet.'
+            page.route('**/chapters/2', lambda route: route.fulfill(status=503, json={'detail': 'Load failed'}))
+            page.locator('#chapter').select_option('2')
+            page.get_by_text('Load failed', exact=True).wait_for()
+            assert page.locator('#chapter').input_value() == '1'
+            page.locator('[data-clip="002-01"] p').click()
+            text.fill('Are we there yet?')
+            page.get_by_role('button', name='Save edits').click()
+            page.get_by_text('Changes saved').wait_for()
+            assert page.request.get(book + '/chapters/1').json()[1]['text'] == 'Are we there yet?'
+            assert page.request.get(book + '/chapters/2').json()[1]['text'] == 'Look!'
+            page.unroute('**/chapters/2')
+            page.locator('#chapter').select_option('2')
+            page.locator('#edit textarea').filter(has_text='Beyond the shore, the light returned.').wait_for()
+            for name, field, value in [('Settings', '#settings input[name=title]', 'Unsaved'),
+                                       ('Pacing', '#pace input', '1234')]:
+                page.get_by_role('button', name=name, exact=True).click()
+                draft = page.locator(field).first
+                original = draft.input_value()
+                draft.fill(value)
+                assert not page.evaluate(may_close)
+                page.get_by_role('button', name='Back to workspace').click()
+                assert draft.input_value() == value
+                draft.fill(original)
+                assert page.evaluate(may_close)
         assert not errors, errors
         browser.close()
         print('Desktop launch, import, editor, shutdown and restart passed')

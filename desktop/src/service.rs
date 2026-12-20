@@ -3,7 +3,7 @@ use std::{
     env,
     error::Error,
     fs::{self, File},
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Write},
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
@@ -31,7 +31,6 @@ use windows_sys::Win32::System::{
 #[derive(Default)]
 pub struct Session {
     pub port: AtomicU16,
-    pub busy: AtomicBool,
     pub closing: AtomicBool,
 }
 
@@ -79,6 +78,7 @@ pub fn supervise(
     window: &WebviewWindow,
     session: &Session,
     log: &Path,
+    checks: mpsc::Receiver<mpsc::Sender<bool>>,
 ) -> Result<(), Box<dyn Error>> {
     let root = window.path().resource_dir()?;
     let runtime = root.join("runtime");
@@ -130,9 +130,16 @@ pub fn supervise(
     });
 
     let start = Instant::now();
+    let mut pending = std::collections::VecDeque::new();
     while !session.closing.load(SeqCst) {
         if let Some(status) = child.try_wait()? {
             return Err(format!("The local service stopped unexpectedly ({status}).").into());
+        }
+        if session.port.load(SeqCst) != 0 {
+            if let Ok(reply) = checks.try_recv() {
+                child.stdin.as_mut().unwrap().write_all(b"?")?;
+                pending.push_back(reply);
+            }
         }
         let line = match rx.recv_timeout(Duration::from_millis(150)) {
             Ok(line) => line,
@@ -148,11 +155,10 @@ pub fn supervise(
             } else if start.elapsed() >= Duration::from_secs(60) {
                 return Err("Timed out opening the library.".into());
             }
-        } else {
-            match line.as_str() {
-                "STUDIO_BUSY 1" => session.busy.store(true, SeqCst),
-                "STUDIO_BUSY 0" => session.busy.store(false, SeqCst),
-                _ => {}
+        } else if matches!(line.as_str(), "STUDIO_BUSY 0" | "STUDIO_BUSY 1") {
+            // Keep replies in order even when an earlier dialog timed out.
+            if let Some(reply) = pending.pop_front() {
+                let _ = reply.send(line == "STUDIO_BUSY 1");
             }
         }
     }

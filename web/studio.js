@@ -37,7 +37,13 @@ function fail(e){
  if($('#modal').open&&$('#modal .errors')){$('#modal .errors').textContent=e.message;return}
  notify(e.message||String(e),true)
 }
+let pendingWrites=0
 async function api(path,data){
+ if(data!==undefined)pendingWrites++
+ try{return await request(path,data)}
+ finally{if(data!==undefined)pendingWrites--}
+}
+async function request(path,data){
  const opts=data===undefined?{}:{method:'POST',headers:{'x-studio':'local'},body:data}
  if(data!==undefined&&!(data instanceof FormData)){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(data)}
  let r=await fetch(path,opts)
@@ -49,7 +55,19 @@ function modal(t,body){
  if(!d.open)d.showModal()
 }
 function textChanged(form){
- return $$(form+' input, '+form+' textarea').some(field=>field.value!==field.defaultValue)
+ return $$(form+' input, '+form+' textarea, '+form+' select').some(field=>{
+   if(field.type==='checkbox'||field.type==='radio')return field.checked!==field.defaultChecked
+   if(field.type==='select-one')return field.selectedIndex!==Math.max(0,[...field.options].findIndex(o=>o.defaultSelected))
+   return field.value!==field.defaultValue
+ })
+}
+const pageForms=['#edit','#settings','#pace']
+function discardPage(){
+ const changed=pageForms.filter(textChanged)
+ if(!changed.length)return true
+ if(!confirm('Discard unsaved changes?'))return false
+ changed.forEach(id=>$(id).reset())
+ return true
 }
 function discardClip(){
  if(!textChanged('#edit'))return true
@@ -60,14 +78,24 @@ function discardClip(){
 function requireSavedClip(){
  if(textChanged('#edit'))throw Error('Save your edits before continuing.')
 }
-let preferences={mixes:{}}, savingPreferences
+let preferences={mixes:{}}, savingPreferences, mixError, mixDirty=false
+function mixPreferences(){
+ return {...(preferences.mixes[b.id]||JSON.parse(localStorage['mix'+b.id]||'{}'))}
+}
+async function flushMix(){
+ if(view==='master')rememberMix()
+ await savingPreferences
+ if(mixError)throw mixError
+}
 function savePreferences(change){
  // Apply writes in the same order as the user's changes.
  const write=Promise.resolve(savingPreferences)
    .then(()=>api('/api/preferences',change))
+   .then(()=>{if(change.mix)mixError=null})
    .catch(error=>{
      if(change.mix && preferences.mixes[change.book]===change.mix){
        delete preferences.mixes[change.book]
+       mixError=error
      }
      fail(error)
    })
@@ -78,7 +106,7 @@ function savePreferences(change){
  return write
 }
 window.addEventListener('beforeunload',event=>{
- if(desk?.dirty || savingPreferences || textChanged('#edit') || textChanged('#modal form')){
+ if(pendingWrites || desk?.dirty || savingPreferences || mixDirty || mixError || pageForms.some(textChanged) || textChanged('#modal form')){
    event.preventDefault()
  }
 })
@@ -103,30 +131,43 @@ function telemetry(){
  const q=jobs.filter(live)
  $('#queue').innerHTML=sys?.queue_error?badge(sys.queue_error,'warn'):b?btn('nav:generate',q.length?`${q.length} active / queued`:'Job queue','ListMusic','ghost small'):''
 }
-async function openBook(id,to='overview',chapter=null){
- if(!discardClip())return
- if(view==='sound'&&!leaveDesk())return
- b=await api('/api/books/'+id);localStorage.book=id;ch=b.chapters[0].n;cid=roleId=voiceId=activeAsset=currentJob=null;selection=new Set(chapters());chosen.clear();search=filter=speaker=''
- if(chapters().includes(chapter))selectChapter(chapter)
- await go(to)
+async function openBook(id,to='overview',chapter=null,selected=null){
+ const book=await api('/api/books/'+id)
+ const nums=book.chapters.map(x=>x.n)
+ await go(to,true,nums.includes(chapter)?chapter:nums[0],book,selected)
 }
 async function refresh(){
  lib=await api('/api/library')
  if(b)b=await api(bookUrl())
  jobs=await api('/api/jobs')
 }
-async function go(v,reset=true){
- if(!discardClip())return
- if(view==="sound"&&!leaveDesk())return
- const token=++seq;if(localVoice)localVoice.pause();audioList=[]
- if(!b)v='library'
+let pageContext
+async function go(v,reset=true,next=ch,opening=null,selected=null){
+ if(!discardPage())return
+ const token=++seq,book=opening||b,page=$('#page')
+ if(!book)v='library'
+ let data
+ page.inert=true
+ try{
+   if(view==='master')await flushMix()
+   if(['script','review','pace'].includes(v)){
+     data=await api('/api/books/'+book.id+'/chapters/'+next)
+     if(!data.length)throw Error('This chapter has no clips.')
+   }
+ }finally{if(token===seq)page.inert=false}
+ if(token!==seq)return
+ if(view==='sound'&&!leaveDesk())return
+ if(opening){
+   b=opening;localStorage.book=b.id;roleId=voiceId=currentJob=null
+   const wanted=selected===null?null:new Set(selected.split(',').map(Number))
+   selection=new Set(chapters().filter(n=>!wanted||wanted.has(n)))
+ }
+ if(opening||next!==ch)selectChapter(next)
+ if(data){rows=data;if(!rows.some(x=>x.id===cid))cid=rows[0].id}
+ pageContext=book&&{book:book.id,chapter:ch,rev:book.rev}
+ if(localVoice)localVoice.pause();audioList=[]
  view=v;navigation();if(reset)window.scrollTo(0,0)
  $('#rail').classList.remove('show')
- if(['script','review','pace'].includes(view)){
-   const data=await api(bookUrl()+'/chapters/'+ch)
-   if(token!==seq)return
-   rows=data;if(!rows.some(x=>x.id===cid))cid=rows[0].id
- }
  // Pause before unmounting. Media events may arrive after navigation.
  const previous=$('#track')
  if(previous){
@@ -136,6 +177,7 @@ async function go(v,reset=true){
  $('#page').innerHTML=({library,overview,script:editor,review:editor,voices,generate,pace,sound:soundPage,master,settings})[view]()
  if(v==='overview'||v==='generate')renderChapters()
  if(v==='review'||v==='script'){drawRows();await inspectClip()}
+ if(token!==seq)return
  if(v==='review'||v==='pace')await wirePlayer()
  if(v==='sound')await openDesk()
  if(v==='voices')drawWaves()
@@ -262,7 +304,7 @@ async function wirePlayer(){
    for(const el of legend)el.setAttribute('aria-current',String(el.dataset.speaker===activeSpeaker))
  }
  $('#now').textContent=m.id+' · '+speakerName(m.role);$('#spoken').textContent=m.text+(m.heard?'   /   Whisper: '+m.heard:'')
- if(m.id!==cid&&!textChanged('#edit')&&rows.some(x=>x.id===m.id)){
+ if(m.id!==cid&&!$('#page').inert&&!textChanged('#edit')&&rows.some(x=>x.id===m.id)){
  cid=m.id;highlight(true);if(view==='review')inspectClip().catch(fail)
  }
  }
@@ -306,6 +348,7 @@ async function inspectClip(){
  <form id="edit" class="stack">${area('text','Spoken text',x.text,3)}<label>Speaker<input name="role" list="roles" required pattern="[a-z][a-z0-9_]*" value="${esc(x.role)}"><datalist id="roles">${opts(b.roles.map(r=>[r,r]))}</datalist></label>
  <div class="actions">${sub('Save edits','Save')}${btn('redo','New take','RotateCw')}${!rev?ib('split','Scissors','Split clip')+ib('merge','Combine','Merge with next'):''}</div></form>
  <div class="between"><h3>Takes</h3><div class="actions">${btn('compare','Play in order','Play','small ghost')}</div></div><div id="takes" class="takes"></div>`
+ $('#edit').studioTarget={...pageContext,clip:x.id}
  const target=$('#takes'),ts=await api(bookUrl()+'/takes/'+ch+'/'+x.id)
  if(target!==$('#takes'))return
  target.innerHTML=ts.map(t=>`<div class="take"><div class="between"><div class="row">${badge(x.take===t.id?'Active':!t.current?'Prior version':t.accepted?'Passed':'Review',x.take===t.id?'teal':'warn')}<small>#${t.id} · ${esc(t.origin)}</small></div><small>${t.seconds?.toFixed(2)||'—'} s</small></div>
@@ -352,7 +395,8 @@ function output(a){
  return `<div class="pad stack tight"><div class="between wrap"><b>${esc(a.name)}</b><div class="actions"><small>${stamp(a.at)}</small>${download('asset',a.id)}</div></div>${player('asset',a.id)}<details><summary>File location</summary><code>${esc(lib.root+'/'+a.path)}</code></details></div>`
 }
 function master(){
- const vals=preferences.mixes[b.id]||JSON.parse(localStorage['mix'+b.id]||'{}')
+ const vals=mixPreferences()
+ delete vals.range;delete vals.previewChapter
  const music=[['','None'],...assets('music').map(x=>[x.id,x.name])],headings=assets('heading').length
  const chosen=chapters().filter(x=>selection.has(x))
  const form=`<form class="card pad stack" id="mix"><h2>Export settings</h2>${sel('format','Format',[['m4b','M4B · AAC 160 kbps · Chapters'],['mp3','MP3 · 192 kbps'],['wav','WAV · 48 kHz stereo']])}
@@ -369,7 +413,7 @@ function master(){
  <div class="divider stack tight"><h3>Preview</h3>${sel('previewChapter','Chapter',chapters().map(n=>[n,'Chapter '+n]),ch)}
  <div class="two">${num('start','Start · seconds',0,0,86400,.1)}${num('length','Duration · seconds',90,1,600,.1)}</div>
  ${btn('preview','Render preview','Play')}</div>
- <div class="divider stack tight"><h3>Final export</h3>${sel('range','Chapters',[['all','Whole book'],['selected','Selected chapters ('+chosen.length+')']])}${sub('Export audiobook','Disc3')}</div></form>`
+ <div class="divider stack tight"><h3>Final export</h3>${sel('range','Chapters',[['all','Whole book'],['selected','Selected chapters ('+chosen.length+')']],chosen.length===chapters().length?'all':'selected')}<small>Selection · ${chosen.join(', ')||'None'}</small>${sub('Export audiobook','Disc3')}</div></form>`
  setTimeout(()=>{if(!$('#mix'))return;for(let [k,v] of Object.entries(vals)){let el=$('#mix').elements.namedItem(k);if(!el)continue;if(el.type==='checkbox')el.checked=v;else if(el.type!=='select-one'||[...el.options].some(o=>o.value===String(v)))el.value=v}},0)
  return title('Mastering','Export from verified speech with versioned audio and chapter markers.',btn('nav:settings','Book metadata','Settings2'))+`<div class="split"><div class="stack"><div class="card">${head('Listening room',btn('music','Add music','Plus','small'))}${assets('preview').length?output(assets('preview')[0]):empty('Headphones','Preview the mix','Choose a chapter and render a short section to hear your settings.')}</div><div class="card">${head('Export history')}${b.assets.filter(x=>['master','dry','preview'].includes(x.kind)).map(output).join('')||empty('Disc3','No exports yet')}</div>${assets('music').length?`<div class="card">${head('Music library')}${assets('music').map(output).join('')}</div>`:''}</div>${form}</div>`
 }
@@ -387,6 +431,7 @@ function settings(){
 
 function rememberMix(){
  let f=$('#mix');if(!f)return {}
+ mixDirty=false
  let data=Object.fromEntries(new FormData(f))
  for(let el of f.elements)if(el.name){if(el.type==='checkbox')data[el.name]=el.checked;if(el.type==='number')data[el.name]=+el.value}
  if(JSON.stringify(preferences.mixes[b.id])!==JSON.stringify(data)){
@@ -397,8 +442,20 @@ function rememberMix(){
 }
 async function edit(op,data,msg='Changes saved'){
  if(op!=='edit')requireSavedClip()
- const form=$('#edit')
- await api(bookUrl()+'/edit',{op,data,chapter:ch,rev:b.rev})
+ const form=$('#edit'),target=op==='edit'?form?.studioTarget:pageContext
+ if(!target||target.book!==b.id||target.chapter!==ch||$('#page').inert||
+    (op==='edit'&&target.clip!==data.clip))throw Error('The editor changed. Reopen this chapter before saving.')
+ const token=seq
+ await api('/api/books/'+target.book+'/edit',{op,data,chapter:target.chapter,rev:target.rev})
+ if(token!==seq)return
+ if(op==='settings'||op==='pace'){
+   const fields=op==='pace'?data.values:data
+   for(const field of $$('#'+op+' [name]')){
+     if(field.type==='select-one'){
+       for(const option of field.options)option.defaultSelected=option.value===fields[field.name]
+     }else field.defaultValue=fields[field.name]
+   }
+ }
  if(op==='edit'&&form&&form===$('#edit')){
    form.elements.text.defaultValue=data.text
    form.elements.role.defaultValue=data.role
@@ -468,10 +525,9 @@ async function action(a){
  let t=$('#track')
  switch(k){
  case 'workspace':
-   if(!discardClip())return
-   if(view==='master')rememberMix()
-   await savingPreferences
-   if(view!=='sound'||leaveDesk())location.assign('/studio/'+(b?'?book='+encodeURIComponent(b.id):''))
+   if(!discardPage())return
+   await flushMix()
+   if(view!=='sound'||leaveDesk())location.assign('/studio/'+(b?'?book='+encodeURIComponent(b.id)+'&selected='+[...selection].join(','):''))
    break
  case 'close':if(cancelModal())$('#modal').close();break
  case 'menu':$('#rail').classList.toggle('show');break
@@ -481,7 +537,7 @@ async function action(a){
    await savePreferences({theme})
    break}
  case 'placeSound':{const m=marks.findLast(x=>x.start<=t.currentTime);soundJump=m?{id:m.id,offset:t.currentTime-m.start}:null;await refresh();await go('sound');break}
- case 'nav':if(view==='master')rememberMix();await refresh();await go(v);break
+ case 'nav':await refresh();await go(v);break
  case 'folder':showFolders();break
  case 'copyfolder':await navigator.clipboard.writeText(lib.root+'/'+v);notify('Folder path copied');break
  case 'explore':await api('/api/folders/'+v,{});break
@@ -509,7 +565,7 @@ async function action(a){
  case 'rebuild':case 'partial':activeAsset=null;await queue(k==='partial'?k:'assemble',{chapters:[ch]});break
  case 'log':modal('Job #'+v,`<pre>${esc(await api('/api/jobs/'+v+'/log')||'No output yet.')}</pre>`);break
  case 'pause':case 'resume':case 'cancel':await api('/api/jobs/'+v+'/'+k,{});currentJob=+v;jobs=await api('/api/jobs');await updateJobs();break
- case 'chapter':case 'script':selectChapter(+v);await go(k==='script'?k:'review');break
+ case 'chapter':case 'script':await go(k==='script'?k:'review',true,+v);break
  case 'retry':case 'redo':{
  const ids=k==='retry'?[...chosen]:[cid]
  if(!ids.length)throw Error('Select clips using the checkboxes.')
@@ -578,7 +634,7 @@ document.addEventListener('change',async e=>{
  if(el.dataset.pick){chosen[el.checked?'add':'delete'](el.dataset.pick);drawRows()}
  if(el.id==='all'){for(let x of visible())selection[el.checked?'add':'delete'](x.n);renderChapters()}
  if(el.id==='scope')renderChapters()
- if(el.id==='chapter'){if(!discardClip()||view==='sound'&&!leaveDesk()){el.value=ch;return}selectChapter(+el.value);await go(view,false)}
+ if(el.id==='chapter'){const next=+el.value;el.value=ch;await go(view,false,next)}
  if(el.id==='filter'){filter=el.value;drawRows()}
  if(el.id==='speaker'){speaker=el.value;drawRows()}
  if(el.id==='version'){if(!discardClip()){el.value=activeAsset;return}activeAsset=el.value;await go(view,false)}
@@ -586,7 +642,10 @@ document.addEventListener('change',async e=>{
  if(el.closest('#mix'))rememberMix()
  }catch(err){fail(err)}
 })
-document.addEventListener('input',e=>{if(e.target.id==='find'){search=e.target.value;drawRows()}})
+document.addEventListener('input',e=>{
+ if(e.target.closest('#mix'))mixDirty=true
+ if(e.target.id==='find'){search=e.target.value;drawRows()}
+})
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='seek')action('seek').catch(fail)})
 document.addEventListener('play',e=>{$$('audio').forEach(a=>{if(a!==e.target)a.pause()});if(localVoice&&e.target!==localVoice)localVoice.pause()},true)
 function cancelModal(){
@@ -614,7 +673,7 @@ async function boot(){
  desktop=params.has('book')&&lib.books.some(x=>x.id===params.get('book'))
  const id=params.get('book')||localStorage.book
  const target=params.get('view')
- if(lib.books.some(x=>x.id===id))await openBook(id,Object.hasOwn(pages,target)?target:'overview',Number(params.get('chapter')))
+ if(lib.books.some(x=>x.id===id))await openBook(id,Object.hasOwn(pages,target)?target:'overview',Number(params.get('chapter')),params.get('selected'))
  else await go('library')
  const system=async()=>{try{sys=await api('/api/system');telemetry()}catch(e){console.warn(e)}}
  system();setInterval(system,6000);poll()

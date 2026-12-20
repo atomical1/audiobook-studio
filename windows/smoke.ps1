@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 $workspace = Join-Path $env:RUNNER_TEMP "Studio é $([guid]::NewGuid())"
 $installDir = Join-Path $workspace 'Application'
 $env:STUDIO_ROOT = Join-Path $workspace 'Library'
+# The runner can supply an 8.3 alias for the temporary folder.
+$env:STUDIO_ROOT = python -c "import os, pathlib; print(pathlib.Path(os.environ['STUDIO_ROOT']).resolve())"
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $workspace 'WebView'
 
 function Wait-StudioLibrary([System.Diagnostics.Process]$Process, [int]$Port) {
