@@ -59,6 +59,19 @@ describe("local API", () => {
     expect(JSON.parse(String(init.body))).toEqual(opts)
   })
 
+  it("preserves Auto and uses reversible project actions", async () => {
+    const fetch = intercept(Response.json({ batch: 0 }))
+    await api.savePreferences({ batch: 0 })
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ batch: 0 })
+    fetch.mockResolvedValueOnce(Response.json(true))
+    await api.trash("book A")
+    fetch.mockResolvedValueOnce(Response.json(true))
+    await api.restore("book A")
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/preferences", "/api/books/book%20A/trash", "/api/books/book%20A/restore",
+    ])
+  })
+
   it("leaves multipart file boundaries to the webview", async () => {
     const fetch = intercept(Response.json({ id: "new" }))
     const data = new FormData()

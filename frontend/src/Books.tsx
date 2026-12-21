@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation } from "@tanstack/react-query"
 import {
-  ArrowRight, BookOpen, ChevronRight, Cpu, FileText, FolderOpen,
-  LibraryBig, Plus, RefreshCw, Search, Upload, X,
+  ArrowRight, BookOpen, Cpu, FileText, FolderOpen,
+  LibraryBig, Plus, RefreshCw, Search, Trash2, Upload, X,
 } from "lucide-react"
 import { api, type Library } from "./api"
-import { ErrorNotice, projectUrl, systemUrl } from "./common"
+import { ErrorNotice, projectUrl, systemUrl, trashUrl } from "./common"
 
 function ImportBook({ close }: { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -93,7 +93,8 @@ function ImportBook({ close }: { close: () => void }) {
 export function Books({ library, refresh }: { library: Library; refresh: () => void }) {
   const [show, setShow] = useState(false)
   const [search, setSearch] = useState("")
-  const folder = useMutation({ mutationFn: api.folder })
+  const folder = useMutation({ mutationFn: () => api.folder("books") })
+  const trash = useMutation({ mutationFn: api.trash, onSuccess: () => refresh() })
   const add = useMutation({
     mutationFn: (key: string) => key === "existing" ? api.legacy() : api.shelf(key),
     onSuccess: result => window.location.assign(projectUrl(result.id)),
@@ -105,12 +106,16 @@ export function Books({ library, refresh }: { library: Library; refresh: () => v
   return <>
     <div className="between">
       <h1>Library</h1>
-      {!empty && button}
+      <div className="row">
+        {!!library.trash.length && <a href={trashUrl} className="btn"><Trash2 />Trash ({library.trash.length})</a>}
+        {!empty && button}
+      </div>
     </div>
+    <ErrorNotice error={trash.error} />
     {empty ? <div className="panel hero">
       <div className="stack">
         <div className="label green">Audiobook Studio</div>
-        <h2>Create your first audiobook</h2>
+        <h2>{library.trash.length ? "Your library is empty" : "Create your first audiobook"}</h2>
         <p>Bring in a book or paste your manuscript, assign voices and build your narration chapter by chapter.</p>
         <div className="row wrap">{button}<a href={systemUrl} className="btn"><Cpu />Voice setup</a></div>
       </div>
@@ -122,11 +127,17 @@ export function Books({ library, refresh }: { library: Library; refresh: () => v
         </label>
       </div>
       <div className="books">
-        {found.map(book => <a className="book panel" key={book.id} href={projectUrl(book.id)}>
-          <span className="spine"><BookOpen /></span>
-          <div><h3>{book.title}</h3><small>{book.id === "existing" ? "Linked project" : "Local project"} · Revision {book.rev}</small></div>
-          <ChevronRight />
-        </a>)}
+        {found.map(book => <article className="book panel" key={book.id}>
+          <a className="row" href={projectUrl(book.id)}>
+            <span className="spine"><BookOpen /></span>
+            <div><h3>{book.title}</h3><small>{book.id === "existing" ? "Linked project" : "Local project"} · Revision {book.rev}</small></div>
+          </a>
+          <button className="icon trash" aria-label={"Move " + book.title + " to Trash"} title="Move to Trash"
+            disabled={trash.isPending} onClick={() => {
+              if (window.confirm("Move “" + book.title + "” to Trash? You can restore it in Settings. All files will be kept."))
+                trash.mutate(book.id)
+            }}><Trash2 /></button>
+        </article>)}
         {!found.length && <p>No matching projects.</p>}
       </div>
     </>}

@@ -24,7 +24,7 @@ const sec=t=>String(t).split(':').reduce((a,x)=>60*a+Number(x),0)
 const url=(kind,id)=>'/media/'+kind+'/'+id
 const player=(kind,id)=>`<audio controls preload="none" src="${url(kind,id)}"></audio>`
 const download=(kind,id)=>`<a class="btn small" href="${url(kind,id)}?download=true" download>${icon('Download')}Save</a>`
-const pages={library:['Library','Library'],overview:['Overview','LayoutDashboard'],script:['Script','FileText'],voices:['Voice Studio','MicVocal'],generate:['Generation','AudioLines'],review:['Audio review','Headphones'],pace:['Pacing','SlidersHorizontal'],sound:['Music & SFX','Music'],master:['Mastering','Disc3'],settings:['Settings','Settings']}
+const pages={library:['Library','Library'],overview:['Overview','LayoutDashboard'],script:['Script','FileText'],voices:['Voice Studio','MicVocal'],generate:['Generation','AudioLines'],review:['Audio review','Headphones'],pace:['Pacing','SlidersHorizontal'],sound:['Music & SFX','Music'],master:['Mastering','Disc3'],settings:['Book settings','Settings']}
 let lib,b,sys,jobs=[],view='library',ch=1,rows=[],cid,selection=new Set(),chosen=new Set(),voiceId,roleId,filter='',search='',speaker='',currentJob,marks=[],activeAsset,seq=0,toastTime,renderedJobState='',audioList=[],localVoice,batch=8,desktop=false
 const bookUrl=()=>'/api/books/'+b.id, assets=k=>b.assets.filter(x=>x.kind===k), chapters=()=>b.chapters.map(x=>x.n)
 const live=j=>['running','pausing','stopping','queued'].includes(j.state)
@@ -120,7 +120,7 @@ function navigation(){
  ${project||''}
  <div class="navtitle">Workspace</div>${nav(b?[...workspace,'script','voices']:['library'])}
  ${b?`<div class="navtitle">Production</div>${nav(['generate','review','pace','sound','master'])}`:''}
- <div class="foot">${b?nav(['settings']):''}<div class="device" id="device"></div></div>`
+ <div class="foot">${b?nav(['settings']):''}${desktop?btn('workspaceSettings','Workspace settings','Settings2','ghost'):''}<div class="device" id="device"></div></div>`
  $('#top').innerHTML=`<div class="row">${ib('menu','ListOrdered','Navigation').replace('class="icon"','class="icon mobile"')}${icon(pages[view][1])} <strong>${pages[view][0]}</strong>${view!=='library'?`<span class="muted hide">${icon('ChevronRight')}</span><span class="muted clip hide limit">${esc(b.title)}</span>`:''}</div>
  <div class="row"><span id="queue"></span>${ib('theme',document.documentElement.classList.contains('light')?'Moon':'Sun','Switch appearance')}${view==='library'?btn('import','New project','Plus','primary'):ib('folder','FolderOpen','Project folders')}</div>`
  telemetry()
@@ -418,7 +418,7 @@ function master(){
  return title('Mastering','Export from verified speech with versioned audio and chapter markers.',btn('nav:settings','Book metadata','Settings2'))+`<div class="split"><div class="stack"><div class="card">${head('Listening room',btn('music','Add music','Plus','small'))}${assets('preview').length?output(assets('preview')[0]):empty('Headphones','Preview the mix','Choose a chapter and render a short section to hear your settings.')}</div><div class="card">${head('Export history')}${b.assets.filter(x=>['master','dry','preview'].includes(x.kind)).map(output).join('')||empty('Disc3','No exports yet')}</div>${assets('music').length?`<div class="card">${head('Music library')}${assets('music').map(output).join('')}</div>`:''}</div>${form}</div>`
 }
 function settings(){
- return title('Settings','Changes to voices and attention affect speech reuse. Pacing and mix changes preserve it.')+`<div class="two"><div class="stack"><form id="settings" class="card pad stack"><h2>Book metadata</h2>${fld('title','Book title',b.title,true)}${fld('author','Author',b.author)}${fld('series','Series',b.series)}${btn('cover','Choose cover artwork','Upload')}
+ return title('Book settings','Changes to voices and attention affect speech reuse. Pacing and mix changes preserve it.')+`<div class="two"><div class="stack"><form id="settings" class="card pad stack"><h2>Book metadata</h2>${fld('title','Book title',b.title,true)}${fld('author','Author',b.author)}${fld('series','Series',b.series)}${btn('cover','Choose cover artwork','Upload')}
  ${sel('attention','Inference backend',[['sdpa','SDPA · Native batches'],['flash_attention_2','FlashAttention 2 · Single clip']],b.attention)}
  <p class="hint">Qwen3-TTS 1.7B Base · bfloat16 · original clone<br>Temperature 0.75 · top-p 0.95 · repetition penalty 1.05<br>Whisper base.en · GPU · 24 kHz mono speech</p>${sub('Save settings','Save')}</form>
  <section class="card pad stack"><h2>Revision history</h2><p class="hint">Restore the book configuration from before an edit. Saved takes remain available.</p><div class="cliplist">${b.history.map(x=>`<div class="between job"><span>${esc(x.note)}<br><small>v${x.rev} • ${stamp(x.at)}</small></span>${btn('restore:'+x.rev,'Restore','RotateCcw','small')}</div>`).join('')||'No edits yet.'}</div></section></div>
@@ -524,10 +524,10 @@ async function action(a){
  const [k,v]=a.split(':'),x=rows.find(x=>x.id===cid)
  let t=$('#track')
  switch(k){
- case 'workspace':
+ case 'workspaceSettings':case 'workspace':
    if(!discardPage())return
    await flushMix()
-   if(view!=='sound'||leaveDesk())location.assign('/studio/'+(b?'?book='+encodeURIComponent(b.id)+'&selected='+[...selection].join(','):''))
+   if(view!=='sound'||leaveDesk())location.assign(k==='workspaceSettings'?'/studio/?view=settings':'/studio/'+(b?'?book='+encodeURIComponent(b.id)+'&selected='+[...selection].join(','):''))
    break
  case 'close':if(cancelModal())$('#modal').close();break
  case 'menu':$('#rail').classList.toggle('show');break
@@ -666,7 +666,7 @@ async function poll(){
  }catch(e){console.warn(e)}finally{setTimeout(poll,1800)}
 }
 async function boot(){
- try{preferences=await api('/api/preferences')}catch(error){fail(error)}
+ try{preferences=await api('/api/preferences');batch=preferences.batch??8}catch(error){fail(error)}
  document.documentElement.classList.toggle('light',(preferences.theme||localStorage.theme)==='light')
  await refresh()
  const params=new URLSearchParams(location.search)

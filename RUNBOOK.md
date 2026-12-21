@@ -3,20 +3,20 @@
 ## Install or upgrade
 
 1. Download the Windows x64 installer from [GitHub Releases](https://github.com/sentine1588/audiobook-studio/releases). Unsigned prereleases are for testing. For upgrades, pause or finish active jobs, close Studio and back up your library.
-2. Run the installer under your Windows account. Launch **Audiobook Studio** from Start. Check the project folder under **System**. The default is `%USERPROFILE%\audiobook-project`. To use another folder, set `STUDIO_ROOT` in Windows user environment variables before launching.
+2. Run the installer under your Windows account. Launch **Audiobook Studio** from Start. Check the project folder under **Settings → General**. The default is `%USERPROFILE%\audiobook-project`. To use another folder, set `STUDIO_ROOT` in Windows user environment variables before launching.
 3. Import a book or open a project from **Library**. Editing, playback, assembly and mastering use the bundled runtime and media tools.
 
 ## Migrate a Studio 1.2 library
 
 Close Studio and any separate renderers before copying. Keep an intact backup. Copy the library to a separate Windows folder, including `.audiobook-studio`, books, scripts, voices, music, sound effects, output and any original root-level voice plan. Preserve relative paths. The old Python environment and application files are unnecessary.
 
-Set `STUDIO_ROOT` to the copy. Projects with a Studio index appear automatically. If you only have the original voice plan and its cache, choose **Import existing project** and wait for the scan to finish. Check **Settings → Project health & storage**, chapter counts, selected takes and voice assignments against the backup. A missing or changed chosen take requires review. Restore its original file or approve a replacement in **Audio review**.
+Set `STUDIO_ROOT` to the copy. Projects with a Studio index appear automatically. If you only have the original voice plan and its cache, choose **Import existing project** and wait for the scan to finish. Check **Book settings → Project health & storage**, chapter counts, selected takes and voice assignments against the backup. A missing or changed chosen take requires review. Restore its original file or approve a replacement in **Audio review**.
 
 Assemble a verified chapter, check several speakers and compare the transition timing. Use **Mastering** to export an M4B with matching settings and check the duration, chapter markers and audible transitions. Keep the backup until these checks pass.
 
 ## Generate speech locally
 
-Open **System** and choose **Install runtime & models**. Setup downloads several gigabytes. Keep Studio open until the CUDA check and downloads finish. If the models are already available, choose **Install runtime only**. Use complete directories under the displayed location or set `STUDIO_MODELS` to their parent folder before launch.
+Open **Settings → System & GPU** and choose **Install runtime & models**. Setup downloads several gigabytes. Keep Studio open until the CUDA check and downloads finish. If the models are already available, choose **Install runtime only**. Use complete directories under the displayed location or set `STUDIO_MODELS` to their parent folder before launch.
 
 - `Qwen3-TTS-12Hz-1.7B-Base`
 - `Qwen3-TTS-12Hz-1.7B-VoiceDesign`
@@ -28,6 +28,6 @@ For an offline GPU check, disconnect after setup and open a disposable project w
 
 ## Recovery
 
-Use **Job queue** to pause or cancel work. Model loading and encoding can take time to reach a checkpoint. On reopening, inspect the log of any interrupted job and resume it. If the project revision changed, start a new job from the current revision. **Settings → Revision history** restores a saved script and configuration. **Audio review** lets you select an older compatible performance.
+Use **Job queue** to pause or cancel work. Model loading and encoding can take time to reach a checkpoint. On reopening, inspect the log of any interrupted job and resume it. If the project revision changed, start a new job from the current revision. **Book settings → Revision history** restores a saved script and configuration. **Audio review** lets you select an older compatible performance.
 
 To roll back a migration, close Studio and reopen your original backup with the previous application. A voice plan export alone omits recordings, approvals and history.

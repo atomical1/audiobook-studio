@@ -1,6 +1,11 @@
+export type LibraryBook = { id: string; title: string; rev: number }
+export type Preferences = { theme: "light" | "dark" | ""; batch: number }
+export const batchSizes = [1, 2, 4, 8, 0]
+export const folders = ["books", "scripts", "voices", "music", "sound_effects", "output"] as const
 export type Library = {
   root: string
-  books: { id: string; title: string; rev: number }[]
+  books: LibraryBook[]
+  trash: (LibraryBook & { at: number })[]
   shelf: { key: string; name: string; file: string }[]
   existing: boolean
   explorer: boolean
@@ -105,12 +110,16 @@ export const api = {
   install: (models: boolean) => post<Setup>("/api/desktop/setup", { models }),
   repair: () => post<Setup>("/api/desktop/setup", { models: true, repair: true }),
   library: () => request<Library>("/api/library"),
+  preferences: () => request<Preferences>("/api/preferences"),
+  savePreferences: (change: Partial<Preferences>) => post<Preferences>("/api/preferences", change),
+  trash: (id: string) => post("/api/books/" + encodeURIComponent(id) + "/trash"),
+  restore: (id: string) => post("/api/books/" + encodeURIComponent(id) + "/restore"),
   project: (id: string) => request<Project>("/api/books/" + encodeURIComponent(id)),
   system: () => request<SystemInfo>("/api/system"),
   jobs: () => request<Job[]>("/api/jobs"),
   log: (id: number) => request<string>("/api/jobs/" + id + "/log"),
   control: (id: number, action: Action) => post("/api/jobs/" + id + "/" + action),
-  folder: () => post("/api/folders/books"),
+  folder: (name: typeof folders[number]) => post("/api/folders/" + name),
   legacy: () => post<Imported>("/api/existing"),
   shelf: (key: string) => post<Imported>("/api/shelf/" + encodeURIComponent(key)),
   import: (data: FormData) => post<Imported>("/api/import", data),

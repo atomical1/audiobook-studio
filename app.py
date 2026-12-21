@@ -167,6 +167,7 @@ class Model(BaseModel):
 
 class Preferences(Model):
     theme: Literal['light', 'dark'] | None = None
+    batch: Literal[0, 1, 2, 4, 8] | None = None
     book: str | None = None
     mix: dict[str, str | float | bool] | None = None
 
@@ -175,7 +176,7 @@ class Preferences(Model):
 def preferences():
     values = {row['key']: json.loads(row['value'])
               for row in s.query('select key, value from preferences')}
-    return dict(theme=values.pop('theme', ''), mixes=values)
+    return dict(theme=values.pop('theme', ''), batch=values.pop('batch', 8), mixes=values)
 
 
 @app.post('/api/preferences')
@@ -185,10 +186,12 @@ def save_preferences(change: Preferences):
     updates = []
     if change.theme is not None:
         updates.append(('theme', s.dumps(change.theme)))
+    if change.batch is not None:
+        updates.append(('batch', s.dumps(change.batch)))
     if change.book is not None or change.mix is not None:
         if not change.book or change.mix is None:
             raise ValueError('Include the project and its mix settings together.')
-        s.one('select id from projects where id=?', change.book)
+        s.one('select id from active_projects where id=?', change.book)
         updates.append((change.book, s.dumps(change.mix)))
     with s.db(True) as conn:
         conn.executemany('insert or replace into preferences(key, value) values(?, ?)', updates)
@@ -259,6 +262,7 @@ def enqueue(pid: str, j: Job):
     if j.kind == 'scan' and busy(pid) or s.query("select id from jobs where p=? and kind='scan' and state in ('queued','running')", pid):
         raise ValueError('Wait for the active scan or production job.')
     with s.db(True) as c:
+        s.require_active(c, pid)
         stats = {}
         if j.kind == 'render' and j.ids:
             # Compare durable approval IDs even when two decisions share a timestamp.
@@ -273,6 +277,7 @@ def control(i: int, action: Literal['pause', 'cancel', 'resume']):
         j = c.execute('select * from jobs where id=?', (i,)).fetchone()
         if not j:
             raise ValueError('Unknown job')
+        s.require_active(c, j['p'])
         old = j['state']
         if action == 'resume' and old in ('paused', 'cancelled', 'interrupted', 'failed', 'review'):
             if j['rev'] != c.execute('select rev from projects where id=?', (j['p'],)).fetchone()[0]:
@@ -298,7 +303,7 @@ def logs(i: int):
 
 @app.get('/api/jobs')
 def jobs():
-    out = s.query('select j.*,p.title from jobs j join projects p on j.p=p.id order by j.id desc')
+    out = s.query('select j.*,p.title from jobs j join active_projects p on j.p=p.id order by j.id desc')
     for j in out:
         j['opts'] = json.loads(j['opts'])
         stats = j['stats'] = json.loads(j['stats'])
@@ -353,7 +358,7 @@ def import_folder(key: str):
 @app.get('/api/pronunciations')
 def dictionary():
     pairs=set()
-    for row in s.query('select data from projects'):
+    for row in s.query('select data from active_projects'):
         pairs.update(tuple(v) for v in json.loads(row['data']).get('rules',[]))
     return sorted(pairs)
 
@@ -406,7 +411,34 @@ def clear_listening(pid:str):
 
 @app.get('/api/library')
 def library():
-    return dict(shelf=list(shelf()),books=s.query('select id,title,rev from projects order by rowid desc'), root=str(s.ROOT), existing=s.PLAN.is_file(), defaults=s.GAPS, explorer=bool(shutil.which('explorer.exe')))
+    projects = s.query('select p.id,p.title,p.rev,t.at from projects p '
+                       'left join project_trash t on t.p=p.id order by t.at desc,p.rowid desc')
+    trash = [p for p in projects if p['at'] is not None]
+    books = [dict(id=p['id'], title=p['title'], rev=p['rev']) for p in projects if p['at'] is None]
+    return dict(shelf=list(shelf()), books=books, trash=trash, root=str(s.ROOT),
+                existing=s.PLAN.is_file() and not any(p['id'] == 'existing' for p in trash),
+                defaults=s.GAPS, explorer=bool(shutil.which('explorer.exe')))
+
+
+@app.post('/api/books/{pid}/trash')
+def trash_project(pid: str):
+    # Serialize with job enqueue and resume. Media, history and choices stay intact.
+    with s.db(True) as c:
+        if not c.execute('select 1 from active_projects where id=?', (pid,)).fetchone():
+            raise ValueError('Project unavailable. Refresh the library.')
+        if c.execute("select 1 from jobs where p=? and state in ('queued','running','pausing','stopping')",
+                     (pid,)).fetchone():
+            raise ValueError('Pause or finish active jobs before moving this project to Trash.')
+        c.execute('insert into project_trash values(?,?)', (pid, s.stamp()))
+    return True
+
+
+@app.post('/api/books/{pid}/restore')
+def restore_project(pid: str):
+    with s.db(True) as c:
+        if not c.execute('delete from project_trash where p=?', (pid,)).rowcount:
+            raise ValueError('This project is no longer in Trash. Refresh the library.')
+    return True
 
 @app.post('/api/folders/{name}')
 def open_folder(name: Literal['voices','output','scripts','music','sound_effects','books']):

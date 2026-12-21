@@ -1,5 +1,21 @@
 # Audiobook Studio changelog
 
+## [2.1.0]
+
+### Changes
+
+- Set the workspace theme and default Qwen batch size in **Settings → General**. The editor and workspace share these preferences.
+- Move a project to Trash from the Library and restore it in **Settings → Trash**. Recordings, exports and project history stay on disk.
+- Find hardware and voice setup in **Settings → System & GPU**. Use **Book settings** for individual book metadata and revision history.
+
+### Install
+
+Run `Audiobook-Studio-2.1.0-windows-x64.exe` under your Windows account and open **Audiobook Studio** from Start.
+
+### Upgrade
+
+Pause or finish jobs, close Studio and back up your library. Install over the existing copy using the same account. Keep your project and model folders in place.
+
 ## [2.0.0]
 
 ### Changes

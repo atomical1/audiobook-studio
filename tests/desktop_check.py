@@ -67,6 +67,16 @@ def main(bundle):
         root = Path(path)
         with desktop(root, bundle) as base:
             page.goto(base + '/studio/')
+            page.get_by_role('link', name='Settings', exact=True).click()
+            page.get_by_role('button', name='Light', exact=True).click()
+            page.locator('html.light').wait_for()
+            page.get_by_role('button', name='Dark', exact=True).click()
+            page.locator('html:not(.light)').wait_for()
+            page.get_by_label('Qwen batch size').select_option('4')
+            page.locator('#default-batch option[value="4"]:checked').wait_for(state='attached')
+            page.get_by_role('link', name='System & GPU', exact=True).click()
+            page.get_by_role('heading', name='Environment', exact=False).wait_for()
+            page.get_by_role('navigation', name='Workspace').get_by_text('Library').click()
             page.get_by_role('button', name='Import book').click()
             page.get_by_role('button', name='Paste text').click()
             page.get_by_label('Book title').fill('Le café')
@@ -101,7 +111,15 @@ def main(bundle):
             assert page.request.post(base + '/api/desktop/setup', data={'models': False}).status == 403
         with desktop(root, bundle) as base:
             page.goto(base + '/studio/')
+            page.locator('html.light').wait_for()
+            move = page.get_by_role('button', name='Move Le café to Trash')
+            move.click()  # Dismissing the confirmation keeps the project.
+            page.once('dialog', lambda dialog: dialog.accept())
+            move.click()
+            page.get_by_role('link', name='Trash (1)').click()
+            page.get_by_role('button', name='Restore Le café').click()
             page.get_by_role('link', name='Le café', exact=True).click()
+            page.locator('select option[value="4"]:checked').wait_for(state='attached')
             page.get_by_role('heading', name='Le café').wait_for()
             page.get_by_role('link', name='Mastering', exact=True).click()
             page.locator('#mix select[name=format] option[value=wav]:checked').wait_for(state='attached')
@@ -141,7 +159,7 @@ def main(bundle):
             page.unroute('**/chapters/2')
             page.locator('#chapter').select_option('2')
             page.locator('#edit textarea').filter(has_text='Beyond the shore, the light returned.').wait_for()
-            for name, field, value in [('Settings', '#settings input[name=title]', 'Unsaved'),
+            for name, field, value in [('Book settings', '#settings input[name=title]', 'Unsaved'),
                                        ('Pacing', '#pace input', '1234')]:
                 page.get_by_role('button', name=name, exact=True).click()
                 draft = page.locator(field).first
@@ -152,6 +170,9 @@ def main(bundle):
                 assert draft.input_value() == value
                 draft.fill(original)
                 assert page.evaluate(may_close)
+            page.get_by_role('button', name='Workspace settings').click()
+            page.get_by_role('heading', name='Workspace defaults').wait_for()
+            assert page.get_by_label('Qwen batch size').input_value() == '4'
         assert not errors, errors
         browser.close()
         print('Desktop launch, import, editor, shutdown and restart passed')

@@ -4,7 +4,7 @@ import {
   AudioLines, BookOpen, ChevronRight, Disc3, FileText, Gauge, Headphones,
   ListMusic, Mic, Music, Settings, Timer,
 } from "lucide-react"
-import { active, api, disk, editor, summary, unassigned, type Job, type Project } from "./api"
+import { active, api, batchSizes, disk, editor, summary, unassigned, type Job, type Project } from "./api"
 import { ErrorNotice, Loading, queueUrl } from "./common"
 
 const tools = [
@@ -14,7 +14,7 @@ const tools = [
   ["pace", "Pacing", Timer],
   ["sound", "Music & SFX", Music],
   ["master", "Mastering", Disc3],
-  ["settings", "Settings", Settings],
+  ["settings", "Book settings", Settings],
 ] as const
 
 export function ProjectPage({ id, jobs }: { id: string; jobs: Job[] }) {
@@ -39,7 +39,9 @@ function Overview({ book, busy }: { book: Project; busy: boolean }) {
     const value = new URLSearchParams(window.location.search).get("selected")
     return new Set(value === null ? book.chapters.map(ch => ch.n) : value.split(",").map(Number))
   })
-  const [batch, setBatch] = useState(8)
+  const preferences = useQuery({ queryKey: ["preferences"], queryFn: api.preferences })
+  const [override, setOverride] = useState<number>()
+  const batch = override ?? preferences.data?.batch ?? 8
   const chapters = book.chapters.filter(ch => selected.has(ch.n))
   const numbers = chapters.map(ch => ch.n)
   const tool = (view: string, chapter?: number) => editor(book.id, view, chapter, numbers)
@@ -130,8 +132,8 @@ function Overview({ book, busy }: { book: Project; busy: boolean }) {
         </button>
         {sdpa && <>
           <label className="row">Batch
-            <select value={batch} onChange={e => setBatch(Number(e.target.value))}>
-              {[1, 2, 4, 8, 0].map(value => <option key={value} value={value}>{value || "Auto"}</option>)}
+            <select value={batch} onChange={e => setOverride(Number(e.target.value))}>
+              {batchSizes.map(value => <option key={value} value={value}>{value || "Auto"}</option>)}
             </select>
           </label>
           <button disabled={disabled || missing.length > 0} onClick={() => queue.mutate("benchmark")}><Gauge />Benchmark</button>
